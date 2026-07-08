@@ -1,0 +1,276 @@
+from decimal import Decimal
+
+from psycopg2.extras import Json
+
+from accounting import apply_fill
+
+
+def get_positions(cur, env):
+    cur.execute(
+        "SELECT ticker, quantity, avg_cost, realized_pnl, updated_at "
+        "FROM positions WHERE env = %s ORDER BY ticker",
+        (env,),
+    )
+    return cur.fetchall()
+
+
+def get_recent_decisions(cur, env, limit=20):
+    cur.execute(
+        "SELECT created_at, ticker, action, status, proposed_size, approved_size, "
+        "confidence, risk_veto_reason, reasoning FROM decisions WHERE env = %s "
+        "ORDER BY created_at DESC LIMIT %s",
+        (env, limit),
+    )
+    return cur.fetchall()
+
+
+def get_recent_trades(cur, env, limit=20):
+    cur.execute(
+        "SELECT created_at, filled_at, ticker, side, quantity, price, status, realized_pnl "
+        "FROM trades WHERE env = %s ORDER BY created_at DESC LIMIT %s",
+        (env, limit),
+    )
+    return cur.fetchall()
+
+
+def get_realized_pnl(cur, env):
+    cur.execute("SELECT COALESCE(SUM(realized_pnl), 0) AS total FROM positions WHERE env = %s", (env,))
+    return cur.fetchone()["total"]
+
+
+def get_cash_flow_history(cur, env):
+    """Running cash flow from filled trades: SELL proceeds minus BUY cost,
+    cumulative by fill time. A proxy for account trajectory, not equity —
+    the schema doesn't store point-in-time equity snapshots.
+    """
+    cur.execute(
+        "SELECT filled_at AS ts, "
+        "SUM(CASE WHEN side = 'SELL' THEN quantity * price ELSE -quantity * price END) "
+        "OVER (ORDER BY filled_at) AS cumulative_cash_flow "
+        "FROM trades WHERE env = %s AND status IN ('filled', 'partial') AND filled_at IS NOT NULL "
+        "ORDER BY filled_at",
+        (env,),
+    )
+    return cur.fetchall()
+
+
+def insert_decision(
+    cur,
+    *,
+    env,
+    model,
+    ticker,
+    action,
+    proposed_size,
+    confidence,
+    reasoning,
+    risk_flags,
+    raw_response,
+    status,
+    risk_veto_reason=None,
+    approved_size=None,
+):
+    """Log one AI decision — always, including HOLDs and vetoes. Nothing is
+    discarded (see CLAUDE.md conventions).
+    """
+    cur.execute(
+        "INSERT INTO decisions "
+        "(env, model, ticker, action, proposed_size, confidence, reasoning, risk_flags, "
+        "raw_response, status, risk_veto_reason, approved_size) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s) RETURNING id",
+        (
+            env, model, ticker, action, proposed_size, confidence, reasoning,
+            Json(risk_flags), Json(raw_response), status, risk_veto_reason, approved_size,
+        ),
+    )
+    return cur.fetchone()["id"]
+
+
+def mark_decision_executed(cur, decision_id, trade_id):
+    cur.execute("UPDATE decisions SET status = 'executed', trade_id = %s WHERE id = %s", (trade_id, decision_id))
+
+
+def mark_decision_failed(cur, decision_id):
+    cur.execute("UPDATE decisions SET status = 'failed' WHERE id = %s", (decision_id,))
+
+
+def insert_trade(
+    cur, *, decision_id, env, ticker, side, quantity, price, order_id, status, raw_order_response, realized_pnl=None
+):
+    cur.execute(
+        "INSERT INTO trades "
+        "(decision_id, env, ticker, side, quantity, price, order_id, status, raw_order_response, "
+        "realized_pnl, filled_at) "
+        "VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, "
+        "CASE WHEN %s IN ('filled', 'partial') THEN now() ELSE NULL END) "
+        "RETURNING id",
+        (
+            decision_id, env, ticker, side, quantity, price, order_id, status,
+            Json(raw_order_response), realized_pnl, status,
+        ),
+    )
+    return cur.fetchone()["id"]
+
+
+def apply_fill_to_position(cur, env, ticker, side, quantity, price):
+    """Update positions for a filled trade using average-cost accounting
+    (accounting.apply_fill). Returns the realized_pnl delta from this fill
+    (0 for a BUY) so the caller can store it on the trades row.
+    """
+    cur.execute(
+        "SELECT quantity, avg_cost FROM positions WHERE env = %s AND ticker = %s FOR UPDATE", (env, ticker)
+    )
+    row = cur.fetchone()
+    existing_qty = row["quantity"] if row else Decimal(0)
+    existing_avg_cost = row["avg_cost"] if row else Decimal(0)
+
+    new_qty, new_avg_cost, realized_pnl_delta = apply_fill(existing_qty, existing_avg_cost, side, quantity, price)
+
+    cur.execute(
+        "INSERT INTO positions (env, ticker, quantity, avg_cost, realized_pnl, updated_at) "
+        "VALUES (%s, %s, %s, %s, %s, now()) "
+        "ON CONFLICT (env, ticker) DO UPDATE SET "
+        "quantity = EXCLUDED.quantity, avg_cost = EXCLUDED.avg_cost, "
+        "realized_pnl = positions.realized_pnl + EXCLUDED.realized_pnl, updated_at = now()",
+        (env, ticker, new_qty, new_avg_cost, realized_pnl_delta),
+    )
+    return realized_pnl_delta
+
+
+def get_position_snapshot(cur, env):
+    """{ticker: {"quantity": ..., "avg_cost": ...}} for every open position —
+    used to build risk.checks.AccountState.position_value_by_ticker.
+    """
+    cur.execute("SELECT ticker, quantity, avg_cost FROM positions WHERE env = %s", (env,))
+    return {row["ticker"]: {"quantity": row["quantity"], "avg_cost": row["avg_cost"]} for row in cur.fetchall()}
+
+
+def get_daily_realized_pnl(cur, env):
+    """Sum of trades.realized_pnl for fills today (UTC) — the input to the
+    risk layer's daily-loss halt (risk.checks.AccountState.daily_realized_pnl).
+    """
+    cur.execute(
+        "SELECT COALESCE(SUM(realized_pnl), 0) AS total FROM trades "
+        "WHERE env = %s AND filled_at >= date_trunc('day', now() AT TIME ZONE 'UTC')",
+        (env,),
+    )
+    return cur.fetchone()["total"]
+
+
+def get_settings(cur):
+    """Fetch the single bot_settings row, creating it with defaults on first
+    call so callers never have to handle a missing row.
+    """
+    cur.execute("INSERT INTO bot_settings (id) VALUES (1) ON CONFLICT (id) DO NOTHING")
+    cur.execute("SELECT * FROM bot_settings WHERE id = 1")
+    return cur.fetchone()
+
+
+def update_settings(cur, **fields):
+    """Update the named bot_settings columns. Only whitelisted columns are
+    accepted — field names are interpolated into SQL, so the whitelist is a
+    correctness requirement, not just tidiness.
+    """
+    allowed = {
+        "watchlist", "scan_interval_seconds", "max_position_value",
+        "max_exposure_pct", "max_daily_loss", "paused", "system_prompt",
+    }
+    unknown = set(fields) - allowed
+    if unknown:
+        raise ValueError(f"unknown settings fields: {unknown}")
+    if not fields:
+        return
+    assignments = ", ".join(f"{name} = %s" for name in fields)
+    cur.execute(
+        f"UPDATE bot_settings SET {assignments}, updated_at = now() WHERE id = 1",
+        tuple(fields.values()),
+    )
+
+
+def touch_autopilot_heartbeat(cur, pid, env, started=False):
+    """Upsert the autopilot's liveness row. started=True also stamps
+    started_at (call it once when the loop begins).
+    """
+    if started:
+        cur.execute(
+            "INSERT INTO autopilot_status (id, pid, env, started_at, last_scan_at) "
+            "VALUES (1, %s, %s, now(), now()) "
+            "ON CONFLICT (id) DO UPDATE SET pid = EXCLUDED.pid, env = EXCLUDED.env, "
+            "started_at = now(), last_scan_at = now()",
+            (pid, env),
+        )
+    else:
+        cur.execute(
+            "UPDATE autopilot_status SET last_scan_at = now(), pid = %s, env = %s WHERE id = 1",
+            (pid, env),
+        )
+
+
+def get_autopilot_status(cur):
+    cur.execute(
+        "SELECT pid, env, started_at, last_scan_at, last_error, last_error_at FROM autopilot_status WHERE id = 1"
+    )
+    return cur.fetchone()
+
+
+def record_autopilot_error(cur, message):
+    """Surface an operational problem (e.g. Gemini quota exhausted) to the
+    dashboard. Overwrites the previous error — only the latest matters.
+    """
+    cur.execute(
+        "UPDATE autopilot_status SET last_error = %s, last_error_at = now() WHERE id = 1",
+        (message[:500],),
+    )
+
+
+def clear_autopilot_error(cur):
+    """The problem resolved itself (e.g. decisions succeed again after a
+    quota top-up) — take the dashboard banner down.
+    """
+    cur.execute(
+        "UPDATE autopilot_status SET last_error = NULL, last_error_at = NULL "
+        "WHERE id = 1 AND last_error IS NOT NULL"
+    )
+
+
+def insert_equity_snapshot(cur, env, equity):
+    """Record a point-in-time account equity, throttled to one row per 5
+    minutes per env so dashboard refreshes don't flood the table.
+    """
+    cur.execute(
+        "INSERT INTO equity_snapshots (env, equity) "
+        "SELECT %s, %s WHERE NOT EXISTS ("
+        "  SELECT 1 FROM equity_snapshots WHERE env = %s AND created_at > now() - interval '5 minutes'"
+        ")",
+        (env, equity, env),
+    )
+
+
+def get_day_equity_baseline(cur, env):
+    """First equity snapshot of the current UTC day — the reference point for
+    'day P/L'. None if today has no snapshots yet.
+    """
+    cur.execute(
+        "SELECT equity, created_at FROM equity_snapshots "
+        "WHERE env = %s AND created_at >= date_trunc('day', now() AT TIME ZONE 'UTC') "
+        "ORDER BY created_at ASC LIMIT 1",
+        (env,),
+    )
+    return cur.fetchone()
+
+
+def get_latest_equity_snapshot(cur, env):
+    cur.execute(
+        "SELECT equity, created_at FROM equity_snapshots WHERE env = %s ORDER BY created_at DESC LIMIT 1",
+        (env,),
+    )
+    return cur.fetchone()
+
+
+def get_equity_history(cur, env, days=7):
+    cur.execute(
+        "SELECT created_at AS ts, equity FROM equity_snapshots "
+        "WHERE env = %s AND created_at >= now() - make_interval(days => %s) ORDER BY created_at",
+        (env, days),
+    )
+    return cur.fetchall()

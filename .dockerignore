@@ -1,0 +1,15 @@
+# secrets are provided at runtime via env_file, never baked into the image
+.env
+# the Webull token cache is a credential and machine-specific; a named volume
+# is mounted at /app/conf instead
+conf/
+.venv/
+venv/
+.git/
+__pycache__/
+*.pyc
+.pytest_cache/
+*.log
+Dockerfile
+docker-compose.yml
+DEPLOY.md

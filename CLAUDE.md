@@ -1,0 +1,198 @@
+# Webull AI Trading Bot — Project Context
+
+## What this is
+An automated trading bot for Webull. Gemini 3.1 Flash Lite (via Google API) acts
+as the decision/analysis engine; deterministic Python code handles risk management
+and order execution. Built to run in Webull's TEST environment first for validation,
+then graduate to the live "my" environment once the strategy and risk controls are
+proven out.
+
+The Webull account/app is registered under Webull's **Malaysia** entity
+(REGION_ID="my" — this controls which API gateway serves requests), but the
+bot trades **US-listed stocks** (the order payload's `market` field is "US").
+These are independent: region is about account domicile/API routing, market
+is about which exchange's securities get traded. Don't conflate the two —
+"my" only ever refers to the account region/WEBULL_ENV value, never to the
+traded market.
+
+Paper trading is a validation phase, not the permanent mode — the system must be
+built so flipping to live is a simple, deliberate config change, not a rewrite.
+
+## Stack
+- Python 3.11
+- PostgreSQL — trade history, positions, decisions, audit log
+- Redis + RQ (or Celery) — scheduled scans, periodic re-evaluation
+- Webull OpenAPI (official Python SDK) — market data + trading
+- Google Gemini API (model: gemini-3.1-flash-lite) — decision engine
+- python-dotenv for env config
+
+## Architecture
+1. **Data layer** (`data/`) — fetches quotes/market data for the watchlist via
+   Webull's market data API on a schedule.
+2. **Decision engine** (`engine/`) — sends structured market data + strategy
+   rules to the Claude API. Returns strict JSON only:
+   `{ action, ticker, size, confidence, reasoning, risk_flags }`
+3. **Risk management** (`risk/`) — deterministic code, NOT AI-driven. Enforces
+   position sizing limits, max daily loss, max exposure per ticker, stop-loss
+   rules. This layer can veto or resize any AI recommendation. The AI never has
+   unchecked execution authority — risk checks run after every decision, no
+   exceptions, no bypass flag. **This is the safety net for live trading** —
+   every order, automatic or not, passes through it. There is no human
+   confirmation step per order; the risk layer is what has to catch a bad
+   trade, not a person watching the loop.
+4. **Execution layer** (`execution/`) — places orders via Webull's TradeClient.
+   Reads target environment from `WEBULL_ENV` (`test` or `my`).
+5. **Autopilot** (`autopilot.py`) — the actual bot loop: scans the watchlist
+   on an interval, gets a decision from Gemini per ticker, risk-checks it,
+   and places the order automatically if approved/resized. Logs every
+   decision (including HOLDs and vetoes) and every trade to Postgres.
+   Runtime settings (watchlist, scan interval, risk limits, system prompt,
+   paused flag) live in the single-row `bot_settings` table and are re-read
+   at the top of every cycle — the dashboard edits them live, no restart or
+   .env change needed. The AUTOPILOT_*/RISK_* env vars are only fallbacks
+   for when the settings row is unreadable. Heartbeats to
+   `autopilot_status` each cycle so the dashboard can show liveness, and
+   retries (rather than crashes) while Webull is unreachable.
+6. **Logging/audit** (`db/`) — every decision, override, and trade stored in
+   Postgres with timestamps and full reasoning text.
+7. **CLI** (`cli.py`) — view positions, recent decisions, P&L, current mode.
+8. **Dashboard** (`ui/dashboard.py`) — the control surface: views (positions,
+   decisions, P&L, cash-flow chart, read-only chat via `engine/chat.py`)
+   plus bot controls — edit `bot_settings`, pause/resume, start/stop the
+   autopilot process, and see its heartbeat status. It never places an
+   order itself (no path to `place_order()`); it controls the autopilot,
+   and every order still flows through the risk layer. Starting the
+   autopilot from the UI only works when WEBULL_ENV=test — live mode must
+   be started from a terminal for the typed confirmation. Postgres runs in
+   Docker (container `rext-tradingbot-db`, volume `rext_tradingbot_pgdata`,
+   matches DATABASE_URL in .env).
+
+## Environment / safety model
+- `WEBULL_ENV` controls which Webull environment is targeted: `test` or `my`.
+- `WEBULL_ENV=test` is the default for local dev and first-run setup.
+- `WEBULL_ENV=my` is live trading with real money — this is the intended
+  end state of the project, not a mode to be avoided. Getting there safely
+  is about the risk layer and a one-time session confirmation, not about
+  blocking live trading indefinitely.
+- Switching to `WEBULL_ENV=my` requires an explicit env var change (never
+  implicit, never inferred) plus **one confirmation at autopilot startup**:
+  `execution.trade_client.confirm_live_trading()` prints the real account ID
+  and buying power and requires typed "yes" before `autopilot.main()` enters
+  its loop. That confirmation covers the whole running session, not each
+  trade — once confirmed, the loop places orders automatically for as long
+  as it runs, same as it does in `test`. There is no interactive prompt
+  inside `place_order()` itself and no repeated warning banner; per-order
+  human-in-the-loop confirmation was tried and explicitly rejected — it
+  defeats the point of an autopilot. Don't reintroduce it.
+- There is no "auto-graduate" from test to live. The human flips the
+  `WEBULL_ENV` switch and answers the one startup prompt; after that the
+  bot runs unattended.
+- API keys/secrets: loaded from environment variables only (`GOOGLE_API_KEY`,
+  Webull keys, etc). Never hardcoded, never logged, never committed. `.env`
+  is gitignored.
+
+## Decision engine rules
+- Gemini's output must be valid JSON matching the schema — no prose, no
+  markdown fences. Use Gemini's structured output / JSON mode if available
+  rather than relying on prompt instructions alone. Validate and reject/retry
+  on malformed output.
+- Gemini proposes; it does not execute. The risk layer is the only thing
+  authorized to approve an order for execution.
+- Keep the system prompt (strategy rules, risk tolerance, position sizing
+  philosophy) stable across calls — Gemini context caching can reduce cost
+  on repeated stable prefixes, same principle as prompt caching elsewhere.
+
+## Risk management rules (hard limits — code enforced, not suggestions)
+- Max position size per ticker: configurable, default conservative.
+- Max total exposure: configurable % of account equity.
+- Max daily loss: bot halts new entries for the day if breached.
+- Every order must pass through `risk/checks.py` before reaching execution —
+  there is no code path that calls the Webull TradeClient directly from the
+  decision engine.
+
+## Conventions
+- All monetary values as Decimal, never float.
+- All timestamps UTC in storage, converted for display only.
+- Every executed trade and every Claude decision (including ones the risk
+  layer vetoed) gets a row in the audit log — vetoed decisions are not
+  discarded, they're useful signal.
+- Backtest mode (`backtest/`) replays historical data through the decision
+  engine without touching the Webull API at all — use this to validate
+  strategy changes before running them against test or live.
+- `accounting.py` holds the one average-cost position-accounting function
+  (`apply_fill`) shared by the backtest runner and the live autopilot's DB
+  writes (`db/queries.py`'s `apply_fill_to_position`) — fix bugs there once,
+  not in two places that can drift apart.
+
+## Current phase
+Live (production, region "my") trading API confirmed working 2026-07-05 via
+a read-only probe: token flow OK (first token takes ~2 min to activate,
+PENDING→NORMAL, then cached in `conf/token.txt` — gitignored, it's a
+credential), account list and balance shapes confirmed and now hardcoded in
+`autopilot.py` (`account_id`; equity = `total_market_value` +
+`total_cash_balance`). The owner has accepted skipping the sandbox (which
+remains down) in favor of careful live testing with a small account.
+
+Both former live blockers are cleared (2026-07-06):
+1. **Quotes** — the owner claimed the free "Nasdaq Basic - Non Display"
+   OpenAPI subscription (1 year). Live quotes confirmed working; response
+   shape is bids/asks arrays (no flat last/close field), handled by
+   `autopilot.extract_prices` (mid-price for risk sizing; limit orders
+   cross the spread: ask on BUY, bid on SELL). Note: OpenAPI quote
+   subscriptions are separate from app permissions AND from terminal/app
+   subscriptions — they live under avatar → Advanced Quotes → "Open API
+   Advanced Quotes" in the portal. Also: `data/quotes.py` must NOT pass
+   `overnight_required=True` — that requests the separate paid overnight-session
+   tier and 401s without it. Not needed anyway: regular US market hours
+   (9:30am-4pm ET) already fall in the owner's ~9:30pm-4am Malaysia-time
+   trading window, confirmed against a live quote fetch 2026-07-06.
+2. **Fill-status handling** — `execution.trade_client.wait_for_fill` polls
+   `get_order_detail` after every placement (60s, 5s interval): positions/
+   P&L are updated only with confirmed filled quantity at the actual avg
+   fill price; unfilled orders are cancelled at timeout (partial fills keep
+   the filled part, remainder cancelled); an unparseable order state is
+   never cancelled blind — it's recorded as 'submitted' with a loud
+   operator warning. The order-detail field names (order_status /
+   filled_quantity / avg_filled_price and wrapper shapes) are best-effort
+   candidates, not yet confirmed against a real fill — verify on the first
+   live order.
+
+First real live run (2026-07-06) surfaced Webull's actual quantity rules,
+now implemented at the execution boundary in `autopilot.process_ticker`
+(deliberately NOT in risk/checks.py — the backtest shares that code and
+fractional sizes are harmless in simulation):
+- **Whole shares (>= 1)**: floor `approved_size` with
+  `to_integral_value(ROUND_DOWN)` and place the usual LIMIT order. A mixed
+  size like 2.5 floors to 2 — one order per decision, never split into a
+  whole + fractional pair.
+- **Sub-share (< 1)**: fractional orders ARE supported, but only as
+  MARKET orders (docs), with at most 4 decimal places (confirmed live:
+  `FRACT_QTY_SCALE_LESS_5` rejection on a 28-decimal quantity — the
+  original 10/10 order failures were this, not "fractional unsupported"),
+  quantity in (0, 1), and >= $5 order value (`MIN_FRACTIONAL_ORDER_VALUE`).
+  Quantize to `Decimal("0.0001")` ROUND_DOWN; skip below the $5 minimum.
+  MARKET means no price control — `ref_price` (ask/bid) is logged as the
+  estimate, and positions record the actual avg fill price from
+  wait_for_fill. `place_order` takes `order_type="MARKET"` and omits
+  `limit_price` for these.
+This makes expensive tickers tradeable on a small account (0.32 AAPL etc.),
+so the full 16-name watchlist (mega-caps + broad/leveraged/inverse ETFs)
+was restored after briefly being trimmed to the four cheap tickers.
+
+The bot has NOT yet placed a real order. Next step when the owner is ready:
+set WEBULL_ENV=my in .env, run `python autopilot.py` in a terminal, answer
+the typed confirmation. First session should be watched, during US market
+hours, to confirm the order-detail response shape on a real fill.
+
+## Deployment
+The stack is packaged for 24/7 operation on a VPS via Docker Compose
+(`docker-compose.yml`: db + autopilot + dashboard; `DEPLOY.md` has the
+Hetzner walkthrough). Key facts: the dashboard is bound to 127.0.0.1 and
+reached over an SSH tunnel (it has no auth — never publish it); the
+autopilot container has a TTY so in live mode it waits at the typed
+confirmation until someone `docker attach`es (Ctrl-P Ctrl-Q to detach);
+db/schema.sql auto-applies on first boot; the Webull token cache persists
+in the `webull_token` volume. The dashboard hides its spawn/kill process
+buttons off-Windows — under Docker, liveness is heartbeat-based and
+start/stop is `docker compose`, while pause/resume (DB flag) works
+everywhere.

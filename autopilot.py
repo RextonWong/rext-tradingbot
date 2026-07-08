@@ -1,0 +1,502 @@
+"""Autopilot: the automated scan -> decide -> risk-check -> execute loop.
+
+Runs continuously. Watchlist, scan interval, risk limits, system prompt, and
+the paused flag all live in the bot_settings DB row (edited from the
+dashboard) and are re-read at the top of every cycle — changes take effect
+without a restart. The AUTOPILOT_*/RISK_* env vars remain only as fallbacks
+for when the settings row can't be read.
+
+No per-trade human confirmation — the deterministic risk layer
+(risk/checks.py) is what protects every individual order, same as backtest
+mode. The only human step is a one-time confirm_live_trading() call at
+startup when WEBULL_ENV=my, confirming the *session*, not each trade (see
+CLAUDE.md).
+
+ASSUMPTIONS TO VERIFY once Webull's sandbox is reliably reachable (it's been
+intermittently down — see CLAUDE.md "Current phase"): the exact field names
+used to pull a price out of get_quotes()'s response, an account ID out of
+get_account_list()'s response, and an equity figure out of
+get_account_balance()'s response. The SDK doesn't statically document these
+JSON shapes (they're plain dicts from the API); the _extract_* helpers below
+try several plausible keys and raise clearly if none match, rather than
+silently computing risk off a wrong number. Run this once sandbox is up,
+inspect the printed raw responses, and narrow the key lists to the real ones.
+"""
+import os
+import time
+from dataclasses import dataclass
+from decimal import ROUND_DOWN, Decimal, InvalidOperation
+
+from dotenv import load_dotenv
+
+load_dotenv()
+
+from data.bars import get_daily_bars
+from data.quotes import get_quotes
+from db.connection import get_connection
+from db.queries import (
+    apply_fill_to_position,
+    clear_autopilot_error,
+    get_daily_realized_pnl,
+    get_position_snapshot,
+    get_settings,
+    insert_decision,
+    insert_equity_snapshot,
+    insert_trade,
+    mark_decision_executed,
+    mark_decision_failed,
+    record_autopilot_error,
+    touch_autopilot_heartbeat,
+)
+from engine.decision_engine import MODEL as DECISION_MODEL, QuotaExhaustedError, get_decision
+from execution.trade_client import (
+    OrderRejectedError,
+    build_trade_client,
+    confirm_live_trading,
+    place_order,
+    wait_for_fill,
+)
+from risk.checks import AccountState, ProposedOrder, RiskLimits, RiskStatus, check_order
+
+STARTING_EQUITY_FALLBACK = Decimal(os.environ.get("AUTOPILOT_STARTING_EQUITY", "10000"))
+PAUSED_POLL_SECONDS = 15  # how often to re-check the paused flag while paused
+MIN_FRACTIONAL_ORDER_VALUE = Decimal("5")  # Webull's minimum $ value for a fractional order
+
+DEFAULT_SYSTEM_PROMPT = (
+    "You are a conservative equity trading decision engine for a small retail "
+    "account. Only propose BUY when there is a clear, low-risk setup. Prefer "
+    "HOLD when signal is ambiguous. Be concise in your reasoning."
+)
+
+# Confirmed against the live Webull MY API 2026-07-05/06: account list rows
+# use "account_id"; balance has "total_market_value" + "total_cash_balance"
+# (equity = the sum); a depth quote is {"symbol", "bids": [{"price","size"}],
+# "asks": [...], "instrument_id", "quote_time"} — no flat last/close field.
+_ACCOUNT_ID_KEYS = ("account_id", "accountId", "id")
+_LEGACY_PRICE_KEYS = ("close", "last_price", "lastPrice", "last", "close_price", "price", "trade_price")
+
+
+class AutopilotConfigError(Exception):
+    pass
+
+
+@dataclass(frozen=True)
+class CycleConfig:
+    watchlist: list[str]
+    interval_seconds: int
+    limits: RiskLimits
+    system_prompt: str
+    paused: bool
+
+
+def _env_fallback_config() -> CycleConfig:
+    return CycleConfig(
+        watchlist=[t.strip() for t in os.environ.get("AUTOPILOT_WATCHLIST", "AAPL").split(",") if t.strip()],
+        interval_seconds=int(os.environ.get("AUTOPILOT_INTERVAL_SECONDS", "900")),
+        limits=RiskLimits(
+            max_position_value=Decimal(os.environ.get("RISK_MAX_POSITION_VALUE", "1000")),
+            max_total_exposure_pct=Decimal(os.environ.get("RISK_MAX_EXPOSURE_PCT", "0.5")),
+            max_daily_loss=Decimal(os.environ.get("RISK_MAX_DAILY_LOSS", "300")),
+        ),
+        system_prompt=DEFAULT_SYSTEM_PROMPT,
+        paused=False,
+    )
+
+
+def load_cycle_config(cur) -> CycleConfig:
+    """Read the bot_settings row into a CycleConfig. Falls back to env-var
+    defaults if the row can't be read (e.g. schema not applied yet) so a
+    settings problem degrades to old behavior instead of crashing the loop.
+    """
+    try:
+        row = get_settings(cur)
+    except Exception as exc:
+        print(f"[autopilot] WARNING: could not read bot_settings ({exc}); using env fallbacks")
+        return _env_fallback_config()
+    return CycleConfig(
+        watchlist=[t.strip().upper() for t in (row["watchlist"] or "").split(",") if t.strip()],
+        interval_seconds=int(row["scan_interval_seconds"]),
+        limits=RiskLimits(
+            max_position_value=Decimal(row["max_position_value"]),
+            max_total_exposure_pct=Decimal(row["max_exposure_pct"]),
+            max_daily_loss=Decimal(row["max_daily_loss"]),
+        ),
+        system_prompt=row["system_prompt"] or DEFAULT_SYSTEM_PROMPT,
+        paused=bool(row["paused"]),
+    )
+
+
+@dataclass(frozen=True)
+class QuotePrices:
+    bid: Decimal | None
+    ask: Decimal | None
+    mid: Decimal  # sizing/risk price; also the limit-price fallback when one side is missing
+
+    def buy_limit(self) -> Decimal:
+        return self.ask or self.mid  # cross the spread so the order actually fills
+
+    def sell_limit(self) -> Decimal:
+        return self.bid or self.mid
+
+
+def _top_of_book(levels) -> Decimal | None:
+    if levels and isinstance(levels, list) and levels[0].get("price") not in (None, ""):
+        try:
+            return Decimal(str(levels[0]["price"]))
+        except InvalidOperation:
+            return None
+    return None
+
+
+def extract_prices(quote: dict) -> QuotePrices:
+    bid = _top_of_book(quote.get("bids"))
+    ask = _top_of_book(quote.get("asks"))
+    if bid is not None and ask is not None:
+        return QuotePrices(bid, ask, (bid + ask) / 2)
+    if bid is not None or ask is not None:
+        return QuotePrices(bid, ask, bid if bid is not None else ask)
+    for key in _LEGACY_PRICE_KEYS:  # flat-shape fallback (backtests, other endpoints)
+        if key in quote and quote[key] not in (None, ""):
+            try:
+                price = Decimal(str(quote[key]))
+                return QuotePrices(None, None, price)
+            except InvalidOperation:
+                continue
+    raise AutopilotConfigError(f"no usable price in quote response: {quote!r}")
+
+
+def first_account_id(trade_client) -> str:
+    res = trade_client.account_v2.get_account_list()
+    if res.status_code != 200:
+        raise AutopilotConfigError(f"could not fetch account list: {res.status_code} {res.text}")
+    accounts = res.json()
+    accounts = accounts.get("data", accounts) if isinstance(accounts, dict) else accounts
+    if not accounts:
+        raise AutopilotConfigError("Webull returned no accounts for this app key")
+    first = accounts[0]
+    for key in _ACCOUNT_ID_KEYS:
+        if key in first:
+            return str(first[key])
+    raise AutopilotConfigError(f"could not find an account id field (tried {_ACCOUNT_ID_KEYS}): {first!r}")
+
+
+def _fetch_equity(trade_client, account_id: str, env: str = "test") -> Decimal | None:
+    """Account equity = total_market_value + total_cash_balance (confirmed
+    live response shape). In test, a failed fetch falls back to
+    AUTOPILOT_STARTING_EQUITY so development can proceed without Webull; in
+    live ("my") it returns None — the caller skips the cycle, because sizing
+    real orders off a made-up equity number is worse than not trading.
+    """
+    try:
+        res = trade_client.account_v2.get_account_balance(account_id)
+        if res.status_code != 200:
+            raise AutopilotConfigError(f"balance fetch failed: {res.status_code} {res.text}")
+        balance = res.json()
+        if "total_cash_balance" in balance:
+            return Decimal(str(balance.get("total_market_value") or 0)) + Decimal(str(balance["total_cash_balance"]))
+        raise AutopilotConfigError(f"unrecognized balance response shape: {balance!r}")
+    except Exception as exc:
+        if env == "my":
+            print(f"[autopilot] could not fetch account equity ({exc}); skipping cycle — will not size live orders blind")
+            return None
+        print(
+            f"[autopilot] WARNING: could not fetch equity ({exc}); "
+            f"test env, falling back to AUTOPILOT_STARTING_EQUITY={STARTING_EQUITY_FALLBACK}"
+        )
+        return STARTING_EQUITY_FALLBACK
+
+
+def _account_state(cur, env, equity: Decimal) -> AccountState:
+    snapshot = get_position_snapshot(cur, env)
+    position_value_by_ticker = {t: v["quantity"] * v["avg_cost"] for t, v in snapshot.items()}
+    total_exposure = sum(position_value_by_ticker.values(), Decimal(0))
+    daily_realized_pnl = get_daily_realized_pnl(cur, env)
+    return AccountState(
+        equity=equity,
+        daily_realized_pnl=daily_realized_pnl,
+        position_value_by_ticker=position_value_by_ticker,
+        total_exposure=total_exposure,
+    )
+
+
+def build_market_data(ticker, prices: QuotePrices, bars: list[dict] | None, position: dict | None) -> str:
+    """The full decision context for one ticker: live quote, recent daily
+    OHLCV history, and the bot's own position — so the model can judge trend
+    and manage holdings instead of reacting to one blind quote.
+    """
+    lines = [f"Ticker: {ticker}."]
+    bid = f"{prices.bid}" if prices.bid is not None else "n/a"
+    ask = f"{prices.ask}" if prices.ask is not None else "n/a"
+    lines.append(f"Current quote: bid {bid}, ask {ask}, mid {prices.mid:.4f}.")
+
+    if bars:
+        lines.append("Recent daily bars, newest first (date O/H/L/C, volume):")
+        for b in bars[:30]:
+            date = str(b.get("time", ""))[:10]
+            lines.append(
+                f"{date} O{b.get('open')} H{b.get('high')} L{b.get('low')} C{b.get('close')} V{b.get('volume')}"
+            )
+    else:
+        lines.append("No historical bars available for this scan.")
+
+    if position and Decimal(str(position["quantity"])) > 0:
+        qty = Decimal(str(position["quantity"]))
+        avg = Decimal(str(position["avg_cost"]))
+        upl_pct = ((prices.mid - avg) / avg * 100) if avg else Decimal(0)
+        lines.append(
+            f"Your current position: {qty} shares at avg cost {avg} "
+            f"(unrealized {upl_pct:+.2f}% at mid). A SELL closes up to this quantity."
+        )
+    else:
+        lines.append("You hold no position in this ticker (SELL is not applicable).")
+
+    return "\n".join(lines)
+
+
+def process_ticker(env, account_id, trade_client, cur, limits, equity, ticker, quote,
+                   decision_client=None, system_prompt=DEFAULT_SYSTEM_PROMPT, bars=None):
+    """Quote -> decide -> risk-check -> (maybe) execute -> poll fill -> log,
+    for one ticker. Every decision is logged, including HOLDs and vetoes.
+    Positions/P&L are only updated with what Webull confirms actually filled.
+    """
+    prices = extract_prices(quote)
+    position = get_position_snapshot(cur, env).get(ticker)
+    market_data = build_market_data(ticker, prices, bars, position)
+    decision = get_decision(system_prompt, market_data, client=decision_client)
+
+    account = _account_state(cur, env, equity)
+    order = ProposedOrder(
+        ticker=decision.ticker, action=decision.action, size=Decimal(str(decision.size)), price=prices.mid
+    )
+    result = check_order(order, account, limits)
+
+    decision_id = insert_decision(
+        cur, env=env, model=DECISION_MODEL, ticker=ticker, action=decision.action,
+        proposed_size=Decimal(str(decision.size)), confidence=Decimal(str(decision.confidence)),
+        reasoning=decision.reasoning, risk_flags=decision.risk_flags,
+        raw_response=decision.model_dump(), status=result.status.value, risk_veto_reason=result.reason,
+        approved_size=result.approved_size,
+    )
+    print(
+        f"[autopilot] {ticker}: {decision.action} -> {result.status.value}"
+        + (f" ({result.reason})" if result.reason else "")
+    )
+
+    if result.status == RiskStatus.VETOED or decision.action == "HOLD" or not result.approved_size:
+        return decision_id, None
+
+    # SELLs are clamped to what we actually hold — this is a long-only cash
+    # account; a SELL beyond the position (or with none) would be a short
+    # attempt Webull rejects anyway. Skip early instead of burning an order.
+    effective_size = result.approved_size
+    if decision.action == "SELL":
+        held = Decimal(str(position["quantity"])) if position else Decimal(0)
+        if held <= 0:
+            print(f"[autopilot] {ticker}: SELL proposed but nothing held — skipping")
+            return decision_id, None
+        effective_size = min(effective_size, held)
+
+    # Webull sizing rules (confirmed live 2026-07-06): whole shares go as LIMIT
+    # orders; sub-share quantities are allowed but only as MARKET orders, with
+    # at most 4 decimal places (FRACT_QTY_SCALE_LESS_5 rejection otherwise) and
+    # at least $5 of order value. risk.checks resizes by dollar amount and can
+    # land anywhere — shape the quantity here at the execution boundary, not in
+    # risk/checks.py (shared with the backtest, where fractions are fine).
+    # A mixed size like 2.5 shares is floored to 2 whole shares rather than
+    # split into two orders — one order per decision keeps fills/audit simple.
+    share_qty = effective_size.to_integral_value(rounding=ROUND_DOWN)
+    ref_price = prices.buy_limit() if decision.action == "BUY" else prices.sell_limit()
+    if share_qty >= 1:
+        order_qty, order_type, exec_price = share_qty, "LIMIT", ref_price
+    else:
+        frac_qty = effective_size.quantize(Decimal("0.0001"), rounding=ROUND_DOWN)
+        if frac_qty <= 0:
+            print(f"[autopilot] {ticker}: size {effective_size:.6f} rounds to nothing tradeable — skipping")
+            return decision_id, None
+        if frac_qty * ref_price < MIN_FRACTIONAL_ORDER_VALUE:
+            print(
+                f"[autopilot] {ticker}: fractional order ~${frac_qty * ref_price:.2f} is under Webull's "
+                f"${MIN_FRACTIONAL_ORDER_VALUE} minimum — skipping"
+            )
+            return decision_id, None
+        # Fractional orders are MARKET-only per Webull: no price control, fills
+        # at the prevailing price. ref_price is kept for logging/estimates; the
+        # recorded fill uses the actual avg fill price from wait_for_fill.
+        order_qty, order_type, exec_price = frac_qty, "MARKET", ref_price
+
+    try:
+        order_result = place_order(
+            account_id, ticker, decision.action, order_qty, exec_price if order_type == "LIMIT" else None,
+            trade_client=trade_client, order_type=order_type,
+        )
+    except OrderRejectedError as exc:
+        print(f"[autopilot] {ticker}: order rejected: {exc}")
+        insert_trade(
+            cur, decision_id=decision_id, env=env, ticker=ticker, side=decision.action,
+            quantity=order_qty, price=exec_price, order_id=None, status="rejected",
+            raw_order_response={"error": str(exc)},
+        )
+        mark_decision_failed(cur, decision_id)
+        return decision_id, None
+
+    outcome = wait_for_fill(account_id, order_result.client_order_id, trade_client=trade_client)
+    raw_combined = {"placed": order_result.raw_response, "detail": outcome.raw}
+
+    if outcome.status in ("filled", "partial"):
+        # status 'filled' with an unparseable qty means fully filled — use the order size
+        fill_qty = outcome.filled_quantity if outcome.filled_quantity > 0 else (
+            order_qty if outcome.status == "filled" else Decimal(0)
+        )
+        if fill_qty > 0:
+            fill_price = outcome.avg_fill_price or exec_price
+            realized_pnl = apply_fill_to_position(cur, env, ticker, decision.action, fill_qty, fill_price)
+            trade_id = insert_trade(
+                cur, decision_id=decision_id, env=env, ticker=ticker, side=decision.action,
+                quantity=fill_qty, price=fill_price, order_id=order_result.client_order_id,
+                status=outcome.status, raw_order_response=raw_combined,
+                realized_pnl=realized_pnl if decision.action == "SELL" else None,
+            )
+            mark_decision_executed(cur, decision_id, trade_id)
+            print(f"[autopilot] {ticker}: {outcome.status} {fill_qty} @ {outcome.avg_fill_price or exec_price}, trade_id={trade_id}")
+            return decision_id, trade_id
+
+    if outcome.status == "cancelled":
+        insert_trade(
+            cur, decision_id=decision_id, env=env, ticker=ticker, side=decision.action,
+            quantity=order_qty, price=exec_price, order_id=order_result.client_order_id,
+            status="cancelled", raw_order_response=raw_combined,
+        )
+        mark_decision_failed(cur, decision_id)
+        print(f"[autopilot] {ticker}: order did not fill and was cancelled")
+        return decision_id, None
+
+    # 'submitted' (cancel failed) or 'unknown' (couldn't parse status): record
+    # without touching positions and shout — the operator should check Webull.
+    insert_trade(
+        cur, decision_id=decision_id, env=env, ticker=ticker, side=decision.action,
+        quantity=order_qty, price=exec_price, order_id=order_result.client_order_id,
+        status="submitted", raw_order_response=raw_combined,
+    )
+    print(
+        f"[autopilot] {ticker}: WARNING — order {order_result.client_order_id} state is "
+        f"'{outcome.status}'; positions NOT updated. Check the order in Webull."
+    )
+    return decision_id, None
+
+
+def scan_once(env, account_id, trade_client, cur, config: CycleConfig, quotes_fn=get_quotes,
+              decision_client=None, bars_fn=get_daily_bars):
+    """One full pass over the watchlist. Never lets one bad ticker, or a
+    failed quote fetch, kill the whole cycle.
+    """
+    try:
+        quotes = quotes_fn(config.watchlist)
+    except Exception as exc:
+        print(f"[autopilot] quote fetch failed, skipping this cycle: {exc}")
+        return
+
+    try:
+        all_bars = bars_fn(config.watchlist)
+    except Exception as exc:
+        print(f"[autopilot] bars fetch failed, decisions will be quote-only this cycle: {exc}")
+        all_bars = {}
+
+    equity = _fetch_equity(trade_client, account_id, env)
+    if equity is None:
+        return
+    try:
+        insert_equity_snapshot(cur, env, equity)
+    except Exception as exc:
+        print(f"[autopilot] equity snapshot failed (non-fatal): {exc}")
+
+    any_decision_succeeded = False
+    for ticker, quote in quotes.items():
+        try:
+            process_ticker(
+                env, account_id, trade_client, cur, config.limits, equity, ticker, quote,
+                decision_client, system_prompt=config.system_prompt, bars=all_bars.get(ticker),
+            )
+            any_decision_succeeded = True
+        except QuotaExhaustedError as exc:
+            # Quota is global — abandon the rest of this scan instead of
+            # burning a failed call per remaining ticker. Surfaced on the
+            # dashboard via autopilot_status.last_error.
+            print(f"[autopilot] GEMINI QUOTA EXHAUSTED — skipping the rest of this cycle: {exc}")
+            try:
+                record_autopilot_error(cur, f"Gemini API quota exhausted: {exc}")
+            except Exception as db_exc:
+                print(f"[autopilot] could not record quota error: {db_exc}")
+            return
+        except Exception as exc:
+            print(f"[autopilot] {ticker}: unexpected error, skipping: {exc}")
+
+    if any_decision_succeeded:
+        # Decisions are flowing again — take down any stale dashboard alert.
+        try:
+            clear_autopilot_error(cur)
+        except Exception as db_exc:
+            print(f"[autopilot] could not clear error state: {db_exc}")
+
+
+def _connect_webull(pid, env):
+    """Build the trade client and resolve the account id, retrying forever
+    while Webull is unreachable (its sandbox has real outages) — even
+    TradeClient's constructor makes an HTTP call, so it's inside the retry
+    too. Heartbeats during retries so the dashboard shows the process as
+    alive-but-degraded instead of dead.
+    """
+    first_attempt = True
+    while True:
+        try:
+            trade_client = build_trade_client()
+            account_id = os.environ.get("WEBULL_ACCOUNT_ID") or first_account_id(trade_client)
+            return trade_client, account_id
+        except Exception as exc:
+            print(f"[autopilot] cannot reach Webull ({exc}); retrying in 60s")
+            try:
+                with get_connection() as conn, conn.cursor() as cur:
+                    touch_autopilot_heartbeat(cur, pid, env, started=first_attempt)
+                    conn.commit()
+                first_attempt = False
+            except Exception as db_exc:
+                print(f"[autopilot] heartbeat write failed too: {db_exc}")
+            time.sleep(60)
+
+
+def main():
+    env = os.environ.get("WEBULL_ENV", "test")
+    pid = os.getpid()
+    trade_client, account_id = _connect_webull(pid, env)
+
+    if env == "my":
+        if not confirm_live_trading(account_id, trade_client=trade_client):
+            print("Live trading not confirmed — exiting without starting the autopilot.")
+            return
+        print("Live trading confirmed for this session. The autopilot will now place real orders automatically.")
+
+    print(f"[autopilot] starting: env={env} pid={pid} account={account_id} (settings live in bot_settings)")
+    first_cycle = True
+    try:
+        while True:
+            with get_connection() as conn, conn.cursor() as cur:
+                config = load_cycle_config(cur)
+                touch_autopilot_heartbeat(cur, pid, env, started=first_cycle)
+                first_cycle = False
+                if config.paused:
+                    conn.commit()
+                    time.sleep(PAUSED_POLL_SECONDS)
+                    continue
+                if not config.watchlist:
+                    print("[autopilot] watchlist is empty — nothing to scan; pausing this cycle")
+                    conn.commit()
+                    time.sleep(PAUSED_POLL_SECONDS)
+                    continue
+                scan_once(env, account_id, trade_client, cur, config)
+                conn.commit()
+            time.sleep(config.interval_seconds)
+    except KeyboardInterrupt:
+        print("\n[autopilot] stopped.")
+
+
+if __name__ == "__main__":
+    main()
