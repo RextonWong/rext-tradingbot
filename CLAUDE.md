@@ -185,8 +185,17 @@ the typed confirmation. First session should be watched, during US market
 hours, to confirm the order-detail response shape on a real fill.
 
 ## Deployment
-Two packaged targets; the owner chose **Render** (despite having paid for a
-Hetzner server — cost/safety tradeoffs were explained and accepted):
+**Current mode: local-first.** The owner evaluated cloud options and decided
+against them for now (Render's ~$17.50/mo floor felt too expensive; a paid
+Hetzner server also exists but went unused). The bot runs on the owner's
+laptop during US market hours (~9:30pm-4am Malaysia time) via
+`start_autopilot.bat` — a one-click launcher that brings up Docker,
+Postgres, and the dashboard, then starts the autopilot at its typed
+live-confirmation. Sleep-on-AC is disabled so the machine survives the
+overnight session. Both cloud deployments below remain packaged and ready
+if the owner changes their mind.
+
+Two packaged cloud targets (currently unused):
 
 **Render** (`render.yaml` + `RENDER_DEPLOY.md`): managed Postgres + worker
 (autopilot) + web service (dashboard), deployed from the GitHub repo,
