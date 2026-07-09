@@ -177,7 +177,7 @@ def test_account_state_sums_positions_from_snapshot():
 
 def test_process_ticker_logs_hold_without_placing_order():
     cur = _FakeCursor(
-        fetchall_results=[[], []],  # position snapshot read twice: context + risk state
+        fetchall_results=[[], [], []],  # position ctx, recent fills, risk-state snapshot
         fetchone_results=[{"total": Decimal("0")}, {"id": 1}],  # daily pnl, insert_decision
     )
     trade_client = _FakeTradeClient()
@@ -197,7 +197,8 @@ def test_process_ticker_logs_hold_without_placing_order():
 
 def test_process_ticker_vetoes_without_placing_order():
     cur = _FakeCursor(
-        fetchall_results=[[{"ticker": "AAPL", "quantity": Decimal("100"), "avg_cost": Decimal("10")}]] * 2,
+        fetchall_results=[[{"ticker": "AAPL", "quantity": Decimal("100"), "avg_cost": Decimal("10")}], [],
+                          [{"ticker": "AAPL", "quantity": Decimal("100"), "avg_cost": Decimal("10")}]],
         fetchone_results=[{"total": Decimal("0")}, {"id": 2}],
     )
     trade_client = _FakeTradeClient()
@@ -218,7 +219,7 @@ def test_process_ticker_vetoes_without_placing_order():
 
 def test_process_ticker_executes_and_updates_position_on_approved_buy():
     cur = _FakeCursor(
-        fetchall_results=[[], []],  # no existing positions (read twice)
+        fetchall_results=[[], [], []],  # no positions; no recent fills
         fetchone_results=[
             {"total": Decimal("0")},  # daily pnl
             {"id": 3},  # insert_decision
@@ -249,7 +250,7 @@ def test_process_ticker_floors_resized_fractional_shares_to_whole_number():
     # $1000 position cap / $30 price = 33.33... shares if sent raw — Webull
     # rejects fractional equity orders, so this must submit exactly 33.
     cur = _FakeCursor(
-        fetchall_results=[[], []],
+        fetchall_results=[[], [], []],
         fetchone_results=[{"total": Decimal("0")}, {"id": 10}, None, {"id": 100}],
     )
     trade_client = _FakeTradeClient()
@@ -274,7 +275,7 @@ def test_process_ticker_places_fractional_market_order_below_one_share():
         max_position_value=Decimal("50"), max_total_exposure_pct=Decimal("0.5"), max_daily_loss=Decimal("300")
     )
     cur = _FakeCursor(
-        fetchall_results=[[], []],
+        fetchall_results=[[], [], []],
         fetchone_results=[{"total": Decimal("0")}, {"id": 11}, None, {"id": 101}],
     )
     trade_client = _FakeTradeClient()
@@ -301,7 +302,7 @@ def test_process_ticker_fractional_quantity_capped_at_4_decimals():
         max_position_value=Decimal("100"), max_total_exposure_pct=Decimal("0.5"), max_daily_loss=Decimal("300")
     )
     cur = _FakeCursor(
-        fetchall_results=[[], []],
+        fetchall_results=[[], [], []],
         fetchone_results=[{"total": Decimal("0")}, {"id": 12}, None, {"id": 102}],
     )
     trade_client = _FakeTradeClient()
@@ -327,7 +328,7 @@ def test_process_ticker_skips_fractional_order_under_five_dollars():
         max_position_value=Decimal("3"), max_total_exposure_pct=Decimal("0.5"), max_daily_loss=Decimal("300")
     )
     cur = _FakeCursor(
-        fetchall_results=[[], []],
+        fetchall_results=[[], [], []],
         fetchone_results=[{"total": Decimal("0")}, {"id": 13}],
     )
     trade_client = _FakeTradeClient()
@@ -371,7 +372,7 @@ def test_build_market_data_no_bars_no_position():
 
 def test_process_ticker_skips_sell_when_nothing_held():
     cur = _FakeCursor(
-        fetchall_results=[[], []],
+        fetchall_results=[[], [], []],
         fetchone_results=[{"total": Decimal("0")}, {"id": 20}],
     )
     trade_client = _FakeTradeClient()
@@ -392,7 +393,7 @@ def test_process_ticker_skips_sell_when_nothing_held():
 def test_process_ticker_clamps_sell_to_held_quantity():
     held = [{"ticker": "AAPL", "quantity": Decimal("3"), "avg_cost": Decimal("90")}]
     cur = _FakeCursor(
-        fetchall_results=[held, held],
+        fetchall_results=[held, [], held],
         fetchone_results=[
             {"total": Decimal("0")},  # daily pnl
             {"id": 21},               # insert_decision
@@ -414,3 +415,121 @@ def test_process_ticker_clamps_sell_to_held_quantity():
     _, orders = trade_client.order_v3.calls[0]
     assert orders[0]["side"] == "SELL"
     assert orders[0]["quantity"] == "3"  # clamped from 50 to what we hold
+
+
+def _dt_ago(minutes):
+    import datetime as dt
+    return dt.datetime.now(dt.timezone.utc) - dt.timedelta(minutes=minutes)
+
+
+def test_process_ticker_skips_stale_quote_without_calling_gemini():
+    import time as _time
+    cur = _FakeCursor()  # no DB results needed — must return before any query
+    trade_client = _FakeTradeClient()
+    stale_quote = {
+        "bids": [{"price": "100", "size": "1"}], "asks": [{"price": "100.1", "size": "1"}],
+        "quote_time": int((_time.time() - 3600) * 1000),  # an hour old
+    }
+
+    decision_id, trade_id = process_ticker(
+        "test", "acct-1", trade_client, cur, _limits(), Decimal("10000"), "AAPL", stale_quote,
+        decision_client=None,  # would crash if a Gemini call were attempted
+    )
+
+    assert decision_id is None and trade_id is None
+    assert cur.executed == []  # not even a DB query
+    assert trade_client.order_v3.calls == []
+
+
+def test_process_ticker_blocks_rebuy_within_cooldown():
+    recent_sell = [{"side": "SELL", "quantity": Decimal("1"), "price": Decimal("100"),
+                    "realized_pnl": Decimal("-1"), "filled_at": _dt_ago(45)}]
+    cur = _FakeCursor(
+        fetchall_results=[[], recent_sell, []],
+        fetchone_results=[{"total": Decimal("0")}, {"id": 30}],
+    )
+    trade_client = _FakeTradeClient()
+    decision_client = _FakeGeminiClient(
+        {"action": "BUY", "ticker": "SQQQ", "size": 1, "confidence": 0.9, "reasoning": "again", "risk_flags": []}
+    )
+
+    decision_id, trade_id = process_ticker(
+        "test", "acct-1", trade_client, cur, _limits(), Decimal("10000"), "SQQQ", {"close": "41"},
+        decision_client=decision_client,
+    )
+
+    assert decision_id == 30
+    assert trade_id is None
+    assert trade_client.order_v3.calls == []  # rebuy blocked
+
+
+def test_process_ticker_blocks_scalp_sell_but_allows_cutting_losers():
+    held = [{"ticker": "SQQQ", "quantity": Decimal("1"), "avg_cost": Decimal("41.00")}]
+    recent_buy = [{"side": "BUY", "quantity": Decimal("1"), "price": Decimal("41.00"),
+                   "realized_pnl": None, "filled_at": _dt_ago(20)}]
+
+    # Case 1: tiny move (+0.2%) 20 minutes after buying -> scalp blocked
+    cur = _FakeCursor(
+        fetchall_results=[held, recent_buy, held],
+        fetchone_results=[{"total": Decimal("0")}, {"id": 31}],
+    )
+    trade_client = _FakeTradeClient()
+    decision_client = _FakeGeminiClient(
+        {"action": "SELL", "ticker": "SQQQ", "size": 1, "confidence": 0.9, "reasoning": "scalp", "risk_flags": []}
+    )
+    _, trade_id = process_ticker(
+        "test", "acct-1", trade_client, cur, _limits(), Decimal("10000"), "SQQQ", {"close": "41.10"},
+        decision_client=decision_client,
+    )
+    assert trade_id is None
+    assert trade_client.order_v3.calls == []
+
+    # Case 2: down 5% 20 minutes after buying -> cutting the loser is allowed
+    cur = _FakeCursor(
+        fetchall_results=[held, recent_buy, held],
+        fetchone_results=[
+            {"total": Decimal("0")}, {"id": 32},
+            {"quantity": Decimal("1"), "avg_cost": Decimal("41.00")},  # apply_fill SELECT
+            {"id": 300},  # insert_trade
+        ],
+    )
+    trade_client = _FakeTradeClient()
+    _, trade_id = process_ticker(
+        "test", "acct-1", trade_client, cur, _limits(), Decimal("10000"), "SQQQ", {"close": "38.95"},
+        decision_client=decision_client,
+    )
+    assert trade_id == 300  # exit executed
+
+
+def test_process_ticker_blocks_buy_on_wide_spread():
+    cur = _FakeCursor(
+        fetchall_results=[[], [], []],
+        fetchone_results=[{"total": Decimal("0")}, {"id": 33}],
+    )
+    trade_client = _FakeTradeClient()
+    decision_client = _FakeGeminiClient(
+        {"action": "BUY", "ticker": "AAPL", "size": 1, "confidence": 0.9, "reasoning": "buy", "risk_flags": []}
+    )
+    wide_quote = {"bids": [{"price": "304.00", "size": "1"}], "asks": [{"price": "308.50", "size": "1"}]}
+
+    _, trade_id = process_ticker(
+        "test", "acct-1", trade_client, cur, _limits(), Decimal("10000"), "AAPL", wide_quote,
+        decision_client=decision_client,
+    )
+    assert trade_id is None
+    assert trade_client.order_v3.calls == []  # ~1.5% spread -> blocked
+
+
+def test_build_market_data_includes_intraday_and_recent_fills():
+    from autopilot import QuotePrices, build_market_data
+
+    prices = QuotePrices(Decimal("41.0"), Decimal("41.1"), Decimal("41.05"))
+    intraday = [{"time": "2026-07-09T15:45:00.000+0000", "open": "41.2", "high": "41.3", "low": "41.0", "close": "41.1"}]
+    fills = [{"side": "SELL", "quantity": Decimal("1"), "price": Decimal("41.54"),
+              "realized_pnl": Decimal("0.10"), "filled_at": _dt_ago(30)}]
+
+    text = build_market_data("SQQQ", prices, None, None, intraday_bars=intraday, recent_fills=fills)
+
+    assert "15:45 O41.2" in text
+    assert "SELL 1 @ 41.54 (realized +0.10) 30m ago" in text
+    assert "cooldown" in text

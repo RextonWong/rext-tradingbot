@@ -22,6 +22,7 @@ try several plausible keys and raise clearly if none match, rather than
 silently computing risk off a wrong number. Run this once sandbox is up,
 inspect the printed raw responses, and narrow the key lists to the real ones.
 """
+import datetime as dt
 import os
 import sys
 import time
@@ -32,7 +33,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from data.bars import get_daily_bars
+from data.bars import get_daily_bars, get_intraday_bars
 from data.quotes import get_quotes
 from db.connection import get_connection
 from db.queries import (
@@ -42,6 +43,7 @@ from db.queries import (
     request_live_confirmation,
     get_daily_realized_pnl,
     get_position_snapshot,
+    get_recent_fills_for_ticker,
     get_settings,
     insert_decision,
     insert_equity_snapshot,
@@ -65,6 +67,15 @@ from risk.checks import AccountState, ProposedOrder, RiskLimits, RiskStatus, che
 STARTING_EQUITY_FALLBACK = Decimal(os.environ.get("AUTOPILOT_STARTING_EQUITY", "10000"))
 PAUSED_POLL_SECONDS = 15  # how often to re-check the paused flag while paused
 MIN_FRACTIONAL_ORDER_VALUE = Decimal("5")  # Webull's minimum $ value for a fractional order
+
+# Guards added after the first live sessions (2026-07-10 performance review):
+# churny same-session reversals and stale-quote decisions were the main
+# losers. These are deterministic — the strategy prompt states them too, but
+# the code is what enforces them.
+STALE_QUOTE_MAX_AGE_SECONDS = 600      # skip a ticker (no Gemini call) when its quote is this old — market closed/halted
+MAX_BUY_SPREAD_PCT = Decimal("0.01")   # skip BUYs when bid-ask spread exceeds 1% of mid (bad market-order economics)
+TRADE_COOLDOWN_HOURS = 3               # no rebuy after a sell, and no exit after a buy, within this window...
+COOLDOWN_LOSS_OVERRIDE_PCT = Decimal("-0.03")  # ...unless the position is down more than 3% (cut real losers anytime)
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are a conservative equity trading decision engine for a small retail "
@@ -223,10 +234,12 @@ def _account_state(cur, env, equity: Decimal) -> AccountState:
     )
 
 
-def build_market_data(ticker, prices: QuotePrices, bars: list[dict] | None, position: dict | None) -> str:
-    """The full decision context for one ticker: live quote, recent daily
-    OHLCV history, and the bot's own position — so the model can judge trend
-    and manage holdings instead of reacting to one blind quote.
+def build_market_data(ticker, prices: QuotePrices, bars: list[dict] | None, position: dict | None,
+                      intraday_bars: list[dict] | None = None, recent_fills: list[dict] | None = None) -> str:
+    """The full decision context for one ticker: live quote, daily + 15-min
+    OHLCV history, the bot's own position, and its recent trades in this
+    ticker — so the model can judge trend, time entries, and avoid reversing
+    itself.
     """
     lines = [f"Ticker: {ticker}."]
     bid = f"{prices.bid}" if prices.bid is not None else "n/a"
@@ -243,6 +256,12 @@ def build_market_data(ticker, prices: QuotePrices, bars: list[dict] | None, posi
     else:
         lines.append("No historical bars available for this scan.")
 
+    if intraday_bars:
+        lines.append("Recent 15-minute bars, newest first (UTC time O/H/L/C):")
+        for b in intraday_bars[:20]:
+            t = str(b.get("time", ""))[11:16]
+            lines.append(f"{t} O{b.get('open')} H{b.get('high')} L{b.get('low')} C{b.get('close')}")
+
     if position and Decimal(str(position["quantity"])) > 0:
         qty = Decimal(str(position["quantity"]))
         avg = Decimal(str(position["avg_cost"]))
@@ -254,18 +273,53 @@ def build_market_data(ticker, prices: QuotePrices, bars: list[dict] | None, posi
     else:
         lines.append("You hold no position in this ticker (SELL is not applicable).")
 
+    if recent_fills:
+        now = dt.datetime.now(dt.timezone.utc)
+        parts = []
+        for f in recent_fills[:6]:
+            age_min = int((now - f["filled_at"]).total_seconds() // 60)
+            age = f"{age_min}m" if age_min < 120 else f"{age_min // 60}h"
+            pnl = f" (realized {f['realized_pnl']:+.2f})" if f.get("realized_pnl") is not None else ""
+            parts.append(f"{f['side']} {f['quantity']} @ {f['price']}{pnl} {age} ago")
+        lines.append("Your fills in this ticker in the last 24h (newest first): " + "; ".join(parts) + ".")
+        lines.append(
+            "Reversing a recent trade within a few hours is churn — it pays the spread twice "
+            "and is blocked by a cooldown unless the position is down more than 3%."
+        )
+
     return "\n".join(lines)
 
 
+def _quote_age_seconds(quote: dict) -> float | None:
+    qt = quote.get("quote_time")
+    if not qt:
+        return None
+    try:
+        return max(0.0, dt.datetime.now(dt.timezone.utc).timestamp() - int(qt) / 1000)
+    except (TypeError, ValueError):
+        return None
+
+
 def process_ticker(env, account_id, trade_client, cur, limits, equity, ticker, quote,
-                   decision_client=None, system_prompt=DEFAULT_SYSTEM_PROMPT, bars=None):
+                   decision_client=None, system_prompt=DEFAULT_SYSTEM_PROMPT, bars=None, intraday_bars=None):
     """Quote -> decide -> risk-check -> (maybe) execute -> poll fill -> log,
     for one ticker. Every decision is logged, including HOLDs and vetoes.
     Positions/P&L are only updated with what Webull confirms actually filled.
+    Returns (decision_id, trade_id); (None, None) when the ticker was skipped
+    before a decision was even requested (e.g. stale quote).
     """
+    # Stale quote = market closed, halted, or feed problem. Deciding on it is
+    # how the early sessions traded on weekend/overnight garbage — skip
+    # before spending a Gemini call.
+    quote_age = _quote_age_seconds(quote)
+    if quote_age is not None and quote_age > STALE_QUOTE_MAX_AGE_SECONDS:
+        print(f"[autopilot] {ticker}: quote is {int(quote_age // 60)} min old (market closed?) — skipping")
+        return None, None
+
     prices = extract_prices(quote)
     position = get_position_snapshot(cur, env).get(ticker)
-    market_data = build_market_data(ticker, prices, bars, position)
+    recent_fills = get_recent_fills_for_ticker(cur, env, ticker)
+    market_data = build_market_data(ticker, prices, bars, position, intraday_bars, recent_fills)
     decision = get_decision(system_prompt, market_data, client=decision_client)
 
     account = _account_state(cur, env, equity)
@@ -289,6 +343,22 @@ def process_ticker(env, account_id, trade_client, cur, limits, equity, ticker, q
     if result.status == RiskStatus.VETOED or decision.action == "HOLD" or not result.approved_size:
         return decision_id, None
 
+    # Anti-churn cooldowns (2026-07-10 review: same-session reversals — sell
+    # then rebuy, buy then scalp-sell minutes later — were a top loss source;
+    # every reversal pays the spread twice for no edge).
+    now = dt.datetime.now(dt.timezone.utc)
+    cooldown = dt.timedelta(hours=TRADE_COOLDOWN_HOURS)
+    if decision.action == "BUY":
+        last_sell = next((f for f in recent_fills if f["side"] == "SELL"), None)
+        if last_sell and now - last_sell["filled_at"] < cooldown:
+            print(f"[autopilot] {ticker}: BUY blocked — sold this {int((now - last_sell['filled_at']).total_seconds() // 60)} min ago (cooldown)")
+            return decision_id, None
+        if prices.bid is not None and prices.ask is not None and prices.mid > 0:
+            spread_pct = (prices.ask - prices.bid) / prices.mid
+            if spread_pct > MAX_BUY_SPREAD_PCT:
+                print(f"[autopilot] {ticker}: BUY blocked — spread {spread_pct:.2%} too wide for market-order economics")
+                return decision_id, None
+
     # SELLs are clamped to what we actually hold — this is a long-only cash
     # account; a SELL beyond the position (or with none) would be a short
     # attempt Webull rejects anyway. Skip early instead of burning an order.
@@ -299,6 +369,18 @@ def process_ticker(env, account_id, trade_client, cur, limits, equity, ticker, q
             print(f"[autopilot] {ticker}: SELL proposed but nothing held — skipping")
             return decision_id, None
         effective_size = min(effective_size, held)
+
+        last_buy = next((f for f in recent_fills if f["side"] == "BUY"), None)
+        if last_buy and now - last_buy["filled_at"] < cooldown:
+            avg = Decimal(str(position["avg_cost"]))
+            upl_pct = ((prices.mid - avg) / avg) if avg else Decimal(0)
+            if upl_pct > COOLDOWN_LOSS_OVERRIDE_PCT:
+                print(
+                    f"[autopilot] {ticker}: SELL blocked — bought this "
+                    f"{int((now - last_buy['filled_at']).total_seconds() // 60)} min ago and P/L is "
+                    f"{upl_pct:+.2%} (cooldown; only losses beyond {COOLDOWN_LOSS_OVERRIDE_PCT:.0%} may exit early)"
+                )
+                return decision_id, None
 
     # Webull sizing rules (confirmed live 2026-07-06): whole shares go as LIMIT
     # orders; sub-share quantities are allowed but only as MARKET orders, with
@@ -389,7 +471,7 @@ def process_ticker(env, account_id, trade_client, cur, limits, equity, ticker, q
 
 
 def scan_once(env, account_id, trade_client, cur, config: CycleConfig, quotes_fn=get_quotes,
-              decision_client=None, bars_fn=get_daily_bars):
+              decision_client=None, bars_fn=get_daily_bars, intraday_fn=get_intraday_bars):
     """One full pass over the watchlist. Never lets one bad ticker, or a
     failed quote fetch, kill the whole cycle.
     """
@@ -399,11 +481,24 @@ def scan_once(env, account_id, trade_client, cur, config: CycleConfig, quotes_fn
         print(f"[autopilot] quote fetch failed, skipping this cycle: {exc}")
         return
 
+    # Skip the bars fetches entirely when every quote is stale (market
+    # closed) — the per-ticker guard would skip them all anyway.
+    ages = [_quote_age_seconds(q) for q in quotes.values()]
+    known_ages = [a for a in ages if a is not None]
+    if known_ages and min(known_ages) > STALE_QUOTE_MAX_AGE_SECONDS:
+        print(f"[autopilot] all quotes are stale (oldest-freshest {int(min(known_ages) // 60)} min) — market closed; idle cycle")
+        return
+
     try:
         all_bars = bars_fn(config.watchlist)
     except Exception as exc:
         print(f"[autopilot] bars fetch failed, decisions will be quote-only this cycle: {exc}")
         all_bars = {}
+    try:
+        all_intraday = intraday_fn(config.watchlist)
+    except Exception as exc:
+        print(f"[autopilot] intraday bars fetch failed (non-fatal): {exc}")
+        all_intraday = {}
 
     equity = _fetch_equity(trade_client, account_id, env)
     if equity is None:
@@ -416,11 +511,13 @@ def scan_once(env, account_id, trade_client, cur, config: CycleConfig, quotes_fn
     any_decision_succeeded = False
     for ticker, quote in quotes.items():
         try:
-            process_ticker(
+            decision_id, _ = process_ticker(
                 env, account_id, trade_client, cur, config.limits, equity, ticker, quote,
                 decision_client, system_prompt=config.system_prompt, bars=all_bars.get(ticker),
+                intraday_bars=all_intraday.get(ticker),
             )
-            any_decision_succeeded = True
+            if decision_id is not None:
+                any_decision_succeeded = True
         except QuotaExhaustedError as exc:
             # Quota is global — abandon the rest of this scan instead of
             # burning a failed call per remaining ticker. Surfaced on the

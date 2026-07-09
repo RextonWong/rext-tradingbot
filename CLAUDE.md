@@ -124,6 +124,32 @@ built so flipping to live is a simple, deliberate config change, not a rewrite.
   writes (`db/queries.py`'s `apply_fill_to_position`) — fix bugs there once,
   not in two places that can drift apart.
 
+## Performance review + guards (2026-07-10)
+First ~3 live days: -$8.33 realized across 24 fills. Post-mortem on the
+trade log found three loss patterns, each now countered:
+1. **Same-session reversals / churn** (SQQQ sold 11 min after buying, then
+   rebought 34 min later; SOXS two round trips in 2h, second one bigger) —
+   countered by a deterministic cooldown in `autopilot.process_ticker`:
+   no BUY within TRADE_COOLDOWN_HOURS of selling that ticker, no SELL
+   within the window of buying it unless P/L < COOLDOWN_LOSS_OVERRIDE_PCT
+   (cut real losers anytime). The AI is told about the cooldown and its own
+   recent fills (get_recent_fills_for_ticker) in its context.
+2. **Decisions on stale weekend/overnight quotes** — countered by the
+   stale-quote guard: any ticker whose quote_time is older than
+   STALE_QUOTE_MAX_AGE_SECONDS is skipped BEFORE the Gemini call, and
+   scan_once idles the whole cycle when all quotes are stale (market
+   closed). Also saves ~16 Gemini calls per closed-market cycle.
+3. **Counter-trend inverse-ETF bets** ("overbought, buy SQQQ" during a
+   rally — the single biggest loser at -$3.43) — countered in the strategy
+   prompt (inverse ETFs only on confirmed multi-day downtrend, never on
+   "overextended") and by giving the model 15-minute bars
+   (data/bars.get_intraday_bars) so intraday timing isn't guessed from
+   daily bars.
+Plus a spread guard: BUYs are skipped when bid-ask spread > MAX_BUY_SPREAD_PCT
+(market orders in a wide book are a guaranteed overpay). These guards are
+code, not suggestions — the prompt repeats them so the model doesn't
+propose what the code will block, but enforcement is deterministic.
+
 ## Current phase
 Live (production, region "my") trading API confirmed working 2026-07-05 via
 a read-only probe: token flow OK (first token takes ~2 min to activate,

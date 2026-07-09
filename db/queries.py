@@ -24,6 +24,21 @@ def get_recent_decisions(cur, env, limit=20):
     return cur.fetchall()
 
 
+def get_recent_fills_for_ticker(cur, env, ticker, hours=24):
+    """This ticker's fills in the last N hours, newest first — drives the
+    anti-churn cooldowns and is shown to the decision engine so it knows it
+    just traded this instrument.
+    """
+    cur.execute(
+        "SELECT side, quantity, price, realized_pnl, filled_at FROM trades "
+        "WHERE env = %s AND ticker = %s AND status IN ('filled', 'partial') "
+        "AND filled_at > now() - make_interval(hours => %s) "
+        "ORDER BY filled_at DESC",
+        (env, ticker, hours),
+    )
+    return cur.fetchall()
+
+
 def get_recent_trades(cur, env, limit=20):
     cur.execute(
         "SELECT created_at, filled_at, ticker, side, quantity, price, status, realized_pnl "
