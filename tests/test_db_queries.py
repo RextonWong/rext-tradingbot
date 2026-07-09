@@ -132,3 +132,47 @@ def test_get_latest_equity_snapshot_orders_desc():
     assert row["equity"] == Decimal("310")
     sql, _ = cur.executed[0]
     assert "ORDER BY created_at DESC" in sql
+
+
+def test_request_live_confirmation_inserts_row():
+    from db.queries import request_live_confirmation
+
+    cur = _FakeCursor()
+    request_live_confirmation(cur, "nonce-1", "acct-1", "305.71")
+    sql, params = cur.executed[0]
+    assert "INSERT INTO live_confirmations" in sql
+    assert params == ("nonce-1", "acct-1", "305.71")
+
+
+def test_is_session_confirmed_true_only_with_confirmed_at():
+    from db.queries import is_session_confirmed
+
+    cur = _FakeCursor(fetchone_results=[{"confirmed_at": None}])
+    assert is_session_confirmed(cur, "nonce-1") is False
+
+    cur = _FakeCursor(fetchone_results=[{"confirmed_at": "2026-07-08"}])
+    assert is_session_confirmed(cur, "nonce-1") is True
+
+    cur = _FakeCursor(fetchone_results=[None])  # unknown nonce
+    assert is_session_confirmed(cur, "nonce-x") is False
+
+
+def test_confirm_live_session_only_updates_unconfirmed():
+    from db.queries import confirm_live_session
+
+    cur = _FakeCursor()
+    confirm_live_session(cur, "nonce-1")
+    sql, params = cur.executed[0]
+    assert "confirmed_at = now()" in sql
+    assert "confirmed_at IS NULL" in sql  # can't re-confirm a consumed nonce
+    assert params == ("nonce-1",)
+
+
+def test_get_pending_confirmation_ignores_old_requests():
+    from db.queries import get_pending_confirmation
+
+    cur = _FakeCursor(fetchone_results=[None])
+    assert get_pending_confirmation(cur) is None
+    sql, _ = cur.executed[0]
+    assert "confirmed_at IS NULL" in sql
+    assert "24 hours" in sql

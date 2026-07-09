@@ -90,6 +90,21 @@ CREATE TABLE IF NOT EXISTS autopilot_status (
     last_error_at   TIMESTAMPTZ
 );
 
+-- Live-session confirmations for headless deployments (e.g. Render), where
+-- there is no terminal to type "yes" into. The autopilot, when WEBULL_ENV=my
+-- and stdin is not a TTY, writes a row with the real account id and buying
+-- power, then waits until the operator confirms it from the dashboard. One
+-- row per autopilot process start (nonce) — a restart always requires a
+-- fresh confirmation, same as the typed prompt.
+CREATE TABLE IF NOT EXISTS live_confirmations (
+    id              BIGSERIAL PRIMARY KEY,
+    nonce           TEXT NOT NULL UNIQUE,
+    account_id      TEXT NOT NULL,
+    buying_power    TEXT,
+    requested_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    confirmed_at    TIMESTAMPTZ
+);
+
 -- Point-in-time account equity (total_market_value + total_cash_balance from
 -- Webull's balance API). Written by the autopilot each scan cycle and by the
 -- dashboard on live refreshes (throttled). Powers the account-value chart and

@@ -43,6 +43,17 @@ def build_trade_client() -> TradeClient:
     return TradeClient(build_api_client())
 
 
+def get_balance_summary(account_id: str, trade_client: TradeClient | None = None) -> dict:
+    """Raw balance payload for the live-confirmation displays (typed prompt
+    locally, dashboard button on headless deployments).
+    """
+    trade_client = trade_client or build_trade_client()
+    res = trade_client.account_v2.get_account_balance(account_id)
+    if res.status_code != 200:
+        raise OrderRejectedError(f"could not fetch account balance for confirmation: {res.status_code} {res.text}")
+    return res.json()
+
+
 def confirm_live_trading(account_id: str, trade_client: TradeClient | None = None) -> bool:
     """Interactive live-order gate per CLAUDE.md: print account ID + buying
     power, require the operator to type "yes". Returns whether they did.
@@ -54,11 +65,7 @@ def confirm_live_trading(account_id: str, trade_client: TradeClient | None = Non
     if _current_env() != "my":
         raise InvalidEnvError("confirm_live_trading() only applies when WEBULL_ENV=my")
 
-    trade_client = trade_client or build_trade_client()
-    res = trade_client.account_v2.get_account_balance(account_id)
-    if res.status_code != 200:
-        raise OrderRejectedError(f"could not fetch account balance for confirmation: {res.status_code} {res.text}")
-    balance = res.json()
+    balance = get_balance_summary(account_id, trade_client)
 
     print("=" * 60)
     print("WEBULL_ENV=my — LIVE TRADING MODE")

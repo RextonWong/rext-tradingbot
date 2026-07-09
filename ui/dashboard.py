@@ -29,11 +29,13 @@ load_dotenv()
 
 from db.connection import get_connection
 from db.queries import (
+    confirm_live_session,
     get_autopilot_status,
     get_cash_flow_history,
     get_day_equity_baseline,
     get_equity_history,
     get_latest_equity_snapshot,
+    get_pending_confirmation,
     get_positions,
     get_realized_pnl,
     get_recent_decisions,
@@ -57,6 +59,21 @@ STATUS = {
 }
 
 st.set_page_config(page_title="Rext TradingBot", layout="wide")
+
+# Password gate for hosted deployments (Render etc.), where the dashboard has
+# a public URL. Set DASHBOARD_PASSWORD in the environment to enable; unset
+# (local laptop use) means no gate, same as before.
+_DASH_PASSWORD = os.environ.get("DASHBOARD_PASSWORD")
+if _DASH_PASSWORD and not st.session_state.get("authed"):
+    st.title("Rext TradingBot")
+    entered = st.text_input("Password", type="password")
+    if entered:
+        if entered == _DASH_PASSWORD:
+            st.session_state["authed"] = True
+            st.rerun()
+        else:
+            st.error("Wrong password.")
+    st.stop()
 
 
 @st.cache_resource
@@ -189,6 +206,31 @@ else:
     st.sidebar.write(f"**{state_badge}**  \n{detail}")
     if status and status["env"]:
         st.sidebar.caption(f"Process env: {status['env']}")
+
+    # Headless live-session confirmation (cloud deployments): a waiting
+    # autopilot published its account + buying power; the operator authorizes
+    # the session here — the equivalent of typing "yes" in a terminal.
+    pending_confirmation = None
+    try:
+        with get_connection() as conn, conn.cursor() as cur:
+            pending_confirmation = get_pending_confirmation(cur)
+    except Exception:  # noqa: BLE001
+        pass
+    if pending_confirmation:
+        st.warning(
+            f"🔴 **The autopilot is waiting to start LIVE TRADING** (requested "
+            f"{pending_confirmation['requested_at']:%H:%M:%S UTC}).\n\n"
+            f"Account: `{pending_confirmation['account_id']}` — Buying power: "
+            f"**${pending_confirmation['buying_power']}**\n\n"
+            "Once confirmed, it trades real money automatically for the whole session.",
+            icon="⚠️",
+        )
+        if st.button("✅ Confirm live trading session", type="primary"):
+            with get_connection() as conn, conn.cursor() as cur:
+                confirm_live_session(cur, pending_confirmation["nonce"])
+                conn.commit()
+            st.success("Confirmed — the autopilot is starting its scan loop.")
+            st.rerun()
 
     # Operational errors the operator must know about (e.g. Gemini quota
     # exhausted) — banner on the main page, not buried in the sidebar.
@@ -349,6 +391,9 @@ elif env == "my" and live_error:
 if data["equity_history"] and len(data["equity_history"]) >= 2:
     st.subheader("Account value (last 7 days)")
     edf = pd.DataFrame(data["equity_history"])
+    # Postgres NUMERIC arrives as Decimal; the chart JSON serializer mangles
+    # Decimals (drops the decimal point) — cast to float for display only.
+    edf["equity"] = edf["equity"].astype(float)
     eq_chart = (
         alt.Chart(edf)
         .mark_line(strokeWidth=2, color=BLUE)
@@ -368,6 +413,7 @@ st.subheader("Cumulative trade cash flow")
 st.caption("Running SELL proceeds minus BUY cost from filled trades.")
 if cash_flow:
     df = pd.DataFrame(cash_flow)
+    df["cumulative_cash_flow"] = df["cumulative_cash_flow"].astype(float)  # Decimal -> float for the chart
     chart = (
         alt.Chart(df)
         .mark_line(strokeWidth=2, color=BLUE, point=alt.OverlayMarkDef(size=64, filled=True, color=BLUE))

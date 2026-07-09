@@ -267,6 +267,41 @@ def get_latest_equity_snapshot(cur, env):
     return cur.fetchone()
 
 
+def request_live_confirmation(cur, nonce, account_id, buying_power):
+    """A headless autopilot start (no TTY) asking the operator to authorize
+    this live session from the dashboard.
+    """
+    cur.execute(
+        "INSERT INTO live_confirmations (nonce, account_id, buying_power) VALUES (%s, %s, %s)",
+        (nonce, account_id, buying_power),
+    )
+
+
+def is_session_confirmed(cur, nonce):
+    cur.execute("SELECT confirmed_at FROM live_confirmations WHERE nonce = %s", (nonce,))
+    row = cur.fetchone()
+    return bool(row and row["confirmed_at"])
+
+
+def get_pending_confirmation(cur):
+    """Latest unconfirmed request from the last 24h, for the dashboard's
+    confirm button. Older requests are stale processes — ignore them.
+    """
+    cur.execute(
+        "SELECT nonce, account_id, buying_power, requested_at FROM live_confirmations "
+        "WHERE confirmed_at IS NULL AND requested_at > now() - interval '24 hours' "
+        "ORDER BY requested_at DESC LIMIT 1"
+    )
+    return cur.fetchone()
+
+
+def confirm_live_session(cur, nonce):
+    cur.execute(
+        "UPDATE live_confirmations SET confirmed_at = now() WHERE nonce = %s AND confirmed_at IS NULL",
+        (nonce,),
+    )
+
+
 def get_equity_history(cur, env, days=7):
     cur.execute(
         "SELECT created_at AS ts, equity FROM equity_snapshots "

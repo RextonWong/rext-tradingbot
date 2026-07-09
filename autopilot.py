@@ -23,6 +23,7 @@ silently computing risk off a wrong number. Run this once sandbox is up,
 inspect the printed raw responses, and narrow the key lists to the real ones.
 """
 import os
+import sys
 import time
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
@@ -37,6 +38,8 @@ from db.connection import get_connection
 from db.queries import (
     apply_fill_to_position,
     clear_autopilot_error,
+    is_session_confirmed,
+    request_live_confirmation,
     get_daily_realized_pnl,
     get_position_snapshot,
     get_settings,
@@ -53,6 +56,7 @@ from execution.trade_client import (
     OrderRejectedError,
     build_trade_client,
     confirm_live_trading,
+    get_balance_summary,
     place_order,
     wait_for_fill,
 )
@@ -463,15 +467,56 @@ def _connect_webull(pid, env):
             time.sleep(60)
 
 
+def _wait_for_dashboard_confirmation(trade_client, account_id, pid, env):
+    """Headless live-confirmation (cloud deployments have no terminal to type
+    "yes" into): publish the real account id + buying power to the
+    live_confirmations table and block until the operator confirms from the
+    dashboard. A fresh confirmation is required per process start, same as
+    the typed prompt. Heartbeats while waiting so the dashboard shows the
+    process as alive.
+    """
+    import uuid
+
+    balance = get_balance_summary(account_id, trade_client)
+    usd = next(
+        (a for a in balance.get("account_currency_assets", []) if a.get("currency") == "USD"),
+        {},
+    )
+    buying_power = usd.get("buying_power") or balance.get("total_cash_balance")
+    nonce = uuid.uuid4().hex
+
+    with get_connection() as conn, conn.cursor() as cur:
+        request_live_confirmation(cur, nonce, account_id, str(buying_power))
+        touch_autopilot_heartbeat(cur, pid, env, started=True)
+        conn.commit()
+
+    print(
+        f"[autopilot] WEBULL_ENV=my, no terminal attached — waiting for live-trading "
+        f"confirmation from the dashboard (account {account_id}, buying power {buying_power})."
+    )
+    while True:
+        with get_connection() as conn, conn.cursor() as cur:
+            confirmed = is_session_confirmed(cur, nonce)
+            touch_autopilot_heartbeat(cur, pid, env)
+            conn.commit()
+        if confirmed:
+            print("[autopilot] live session confirmed from the dashboard.")
+            return
+        time.sleep(10)
+
+
 def main():
     env = os.environ.get("WEBULL_ENV", "test")
     pid = os.getpid()
     trade_client, account_id = _connect_webull(pid, env)
 
     if env == "my":
-        if not confirm_live_trading(account_id, trade_client=trade_client):
-            print("Live trading not confirmed — exiting without starting the autopilot.")
-            return
+        if sys.stdin is not None and sys.stdin.isatty():
+            if not confirm_live_trading(account_id, trade_client=trade_client):
+                print("Live trading not confirmed — exiting without starting the autopilot.")
+                return
+        else:
+            _wait_for_dashboard_confirmation(trade_client, account_id, pid, env)
         print("Live trading confirmed for this session. The autopilot will now place real orders automatically.")
 
     print(f"[autopilot] starting: env={env} pid={pid} account={account_id} (settings live in bot_settings)")

@@ -1,0 +1,64 @@
+# Render blueprint: Postgres + autopilot worker + dashboard.
+# Deploy: push this repo to GitHub, then Render Dashboard -> New -> Blueprint
+# -> select the repo. Render creates everything below and prompts for the
+# sync:false secrets. See RENDER_DEPLOY.md for the walkthrough.
+#
+# Cost note: worker + dashboard on "starter" + basic Postgres is ~$21/mo. To
+# save $7/mo you can delete the dashboard service and run the dashboard
+# locally against the database's EXTERNAL connection string instead — the
+# confirm-live button works the same from a local dashboard.
+
+databases:
+  - name: rext-tradingbot-db
+    plan: basic-256mb
+    databaseName: rext_tradingbot
+    user: rext
+
+services:
+  - type: worker
+    name: rext-autopilot
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    dockerCommand: python autopilot.py
+    autoDeployTrigger: commit
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: rext-tradingbot-db
+          property: connectionString
+      - key: WEBULL_ENV
+        value: test            # flip to "my" in the Render env settings when going live
+      - key: WEBULL_APP_KEY
+        sync: false
+      - key: WEBULL_APP_SECRET
+        sync: false
+      - key: GOOGLE_API_KEY
+        sync: false
+      - key: WEBULL_ACCOUNT_ID
+        sync: false            # optional; skips the account-list lookup
+
+  - type: web
+    name: rext-dashboard
+    runtime: docker
+    plan: starter
+    dockerfilePath: ./Dockerfile
+    dockerCommand: sh -c "streamlit run ui/dashboard.py --server.address 0.0.0.0 --server.port $PORT --server.headless true"
+    autoDeployTrigger: commit
+    envVars:
+      - key: DATABASE_URL
+        fromDatabase:
+          name: rext-tradingbot-db
+          property: connectionString
+      - key: WEBULL_ENV
+        value: test            # keep in sync with the worker's value
+      - key: WEBULL_APP_KEY
+        sync: false
+      - key: WEBULL_APP_SECRET
+        sync: false
+      - key: GOOGLE_API_KEY
+        sync: false
+      - key: WEBULL_ACCOUNT_ID
+        sync: false
+      - key: DASHBOARD_PASSWORD
+        sync: false            # REQUIRED: the dashboard URL is public

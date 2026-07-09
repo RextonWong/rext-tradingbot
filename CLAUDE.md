@@ -185,14 +185,29 @@ the typed confirmation. First session should be watched, during US market
 hours, to confirm the order-detail response shape on a real fill.
 
 ## Deployment
-The stack is packaged for 24/7 operation on a VPS via Docker Compose
-(`docker-compose.yml`: db + autopilot + dashboard; `DEPLOY.md` has the
-Hetzner walkthrough). Key facts: the dashboard is bound to 127.0.0.1 and
-reached over an SSH tunnel (it has no auth — never publish it); the
-autopilot container has a TTY so in live mode it waits at the typed
-confirmation until someone `docker attach`es (Ctrl-P Ctrl-Q to detach);
-db/schema.sql auto-applies on first boot; the Webull token cache persists
-in the `webull_token` volume. The dashboard hides its spawn/kill process
-buttons off-Windows — under Docker, liveness is heartbeat-based and
-start/stop is `docker compose`, while pause/resume (DB flag) works
+Two packaged targets; the owner chose **Render** (despite having paid for a
+Hetzner server — cost/safety tradeoffs were explained and accepted):
+
+**Render** (`render.yaml` + `RENDER_DEPLOY.md`): managed Postgres + worker
+(autopilot) + web service (dashboard), deployed from the GitHub repo,
+auto-deploys on push. Render specifics: the dashboard is a PUBLIC URL gated
+only by DASHBOARD_PASSWORD (the password gate in ui/dashboard.py activates
+only when that env var is set — local use stays gateless); db/schema.sql
+must be applied manually once (no init-script support); the Webull token
+cache is on ephemeral disk so every deploy redoes the ~2-min token
+activation; live-mode confirmation is the **dashboard confirm button**
+backed by the `live_confirmations` table — a headless autopilot
+(stdin not a TTY) publishes account id + buying power and blocks until the
+operator confirms; a fresh confirmation is required per process start,
+including after every deploy/restart while WEBULL_ENV=my. The typed-"yes"
+prompt still applies whenever stdin IS a TTY (local runs, docker attach).
+
+**Hetzner/Docker Compose** (`docker-compose.yml` + `DEPLOY.md`) remains
+valid as an alternative: dashboard bound to 127.0.0.1 behind an SSH tunnel,
+confirmation via `docker attach` (Ctrl-P Ctrl-Q to detach), schema
+auto-applies on first boot, token persists in the `webull_token` volume.
+
+The dashboard hides its spawn/kill process buttons off-Windows — in cloud
+deployments, liveness is heartbeat-based and start/stop is the platform's
+(Render suspend / docker compose), while pause/resume (DB flag) works
 everywhere.
