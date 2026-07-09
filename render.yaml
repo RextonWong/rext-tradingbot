@@ -41,7 +41,7 @@ services:
   - type: web
     name: rext-dashboard
     runtime: docker
-    plan: starter
+    plan: free   # sleeps after ~15 min idle, ~30-60s cold start — acceptable for a control panel
     dockerfilePath: ./Dockerfile
     dockerCommand: sh -c "streamlit run ui/dashboard.py --server.address 0.0.0.0 --server.port $PORT --server.headless true"
     autoDeployTrigger: commit
