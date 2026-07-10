@@ -24,8 +24,10 @@ inspect the printed raw responses, and narrow the key lists to the real ones.
 """
 import datetime as dt
 import os
+import subprocess
 import sys
 import time
+import traceback
 from dataclasses import dataclass
 from decimal import ROUND_DOWN, Decimal, InvalidOperation
 
@@ -509,6 +511,7 @@ def scan_once(env, account_id, trade_client, cur, config: CycleConfig, quotes_fn
         print(f"[autopilot] equity snapshot failed (non-fatal): {exc}")
 
     any_decision_succeeded = False
+    any_error_this_cycle = False
     for ticker, quote in quotes.items():
         try:
             decision_id, _ = process_ticker(
@@ -529,10 +532,23 @@ def scan_once(env, account_id, trade_client, cur, config: CycleConfig, quotes_fn
                 print(f"[autopilot] could not record quota error: {db_exc}")
             return
         except Exception as exc:
-            print(f"[autopilot] {ticker}: unexpected error, skipping: {exc}")
+            # 2026-07-10 incident: a silent per-ticker exception (never
+            # identified — nothing captured it) meant an "approved" SELL
+            # never reached place_order for 4+ hours, with no trace anywhere.
+            # Full traceback now goes to the persistent log AND the
+            # dashboard, so a repeat is diagnosable instead of invisible.
+            tb = traceback.format_exc()
+            print(f"[autopilot] {ticker}: unexpected error, skipping this ticker this cycle:\n{tb}")
+            any_error_this_cycle = True
+            try:
+                record_autopilot_error(cur, f"{ticker}: {type(exc).__name__}: {exc}")
+            except Exception as db_exc:
+                print(f"[autopilot] could not record ticker error: {db_exc}")
 
-    if any_decision_succeeded:
-        # Decisions are flowing again — take down any stale dashboard alert.
+    if any_decision_succeeded and not any_error_this_cycle:
+        # A fully clean cycle — take down any stale dashboard alert. Don't
+        # clear if this cycle itself had an error: a mix of "AAPL fine,
+        # SOXL blew up" must stay visible, not get wiped by AAPL's success.
         try:
             clear_autopilot_error(cur)
         except Exception as db_exc:
@@ -602,7 +618,96 @@ def _wait_for_dashboard_confirmation(trade_client, account_id, pid, env):
         time.sleep(10)
 
 
+_LOCK_PATH = os.path.join(os.path.dirname(os.path.abspath(__file__)), "autopilot.lock")
+
+
+def _pid_is_running(pid: int) -> bool:
+    """Windows-only check that a PID belongs to a live process (any process,
+    not necessarily python — good enough to detect a stale vs live lock).
+    """
+    try:
+        out = subprocess.run(
+            ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
+            capture_output=True, text=True, timeout=10,
+        ).stdout
+        return str(pid) in out
+    except Exception:
+        return False  # can't tell — treat as not running, don't block startup forever
+
+
+def _acquire_single_instance_lock() -> None:
+    """Refuse to start a second autopilot: two live-trading loops racing on
+    the same account with no coordination between them caused a real
+    incident (2026-07-10 — a stop-loss SELL silently never executed for 4+
+    hours, most likely from two processes stepping on each other). One
+    lock file with our PID; a second launch sees a live PID in it and exits.
+    """
+    if os.path.exists(_LOCK_PATH):
+        try:
+            existing_pid = int(open(_LOCK_PATH).read().strip())
+        except (ValueError, OSError):
+            existing_pid = None
+        if existing_pid and _pid_is_running(existing_pid):
+            print(
+                f"[autopilot] ANOTHER AUTOPILOT IS ALREADY RUNNING (pid {existing_pid}). "
+                f"Refusing to start a second instance — two live-trading loops on the same "
+                f"account is how the 2026-07-10 stuck-SELL incident happened. Stop the other "
+                f"process first (or delete {_LOCK_PATH} if you're certain it's stale)."
+            )
+            sys.exit(1)
+        # stale lock (process is gone) — safe to take over
+    with open(_LOCK_PATH, "w") as f:
+        f.write(str(os.getpid()))
+
+
+def _release_single_instance_lock() -> None:
+    try:
+        if os.path.exists(_LOCK_PATH):
+            os.remove(_LOCK_PATH)
+    except OSError:
+        pass
+
+
+class _Tee:
+    """Duplicates writes to multiple streams — lets the console stay
+    interactive (for the typed "yes" prompt) while every run is also
+    captured to a persistent log file for post-mortem debugging. The
+    2026-07-10 incident was undiagnosable partly because nothing captured
+    that session's output anywhere.
+    """
+
+    def __init__(self, *streams):
+        self._streams = streams
+
+    def write(self, data):
+        for s in self._streams:
+            s.write(data)
+            s.flush()
+
+    def flush(self):
+        for s in self._streams:
+            s.flush()
+
+
+def _enable_persistent_logging():
+    log_dir = os.path.dirname(os.path.abspath(__file__))
+    log_path = os.path.join(log_dir, f"autopilot_run_{dt.datetime.now(dt.timezone.utc):%Y-%m-%d}.log")
+    log_file = open(log_path, "a", encoding="utf-8", buffering=1)
+    sys.stdout = _Tee(sys.stdout, log_file)
+    sys.stderr = _Tee(sys.stderr, log_file)
+    print(f"[autopilot] session output also logging to {log_path}")
+
+
 def main():
+    _enable_persistent_logging()
+    _acquire_single_instance_lock()
+    try:
+        _main_inner()
+    finally:
+        _release_single_instance_lock()
+
+
+def _main_inner():
     env = os.environ.get("WEBULL_ENV", "test")
     pid = os.getpid()
     trade_client, account_id = _connect_webull(pid, env)

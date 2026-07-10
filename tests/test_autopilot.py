@@ -533,3 +533,102 @@ def test_build_market_data_includes_intraday_and_recent_fills():
     assert "15:45 O41.2" in text
     assert "SELL 1 @ 41.54 (realized +0.10) 30m ago" in text
     assert "cooldown" in text
+
+
+def test_single_instance_lock_allows_first_start_and_blocks_second(tmp_path, monkeypatch):
+    import autopilot
+
+    lock_path = tmp_path / "autopilot.lock"
+    monkeypatch.setattr(autopilot, "_LOCK_PATH", str(lock_path))
+    monkeypatch.setattr(autopilot, "_pid_is_running", lambda pid: True)  # pretend any PID is alive
+
+    autopilot._acquire_single_instance_lock()
+    assert lock_path.exists()
+    assert lock_path.read_text().strip() == str(__import__("os").getpid())
+
+    with pytest.raises(SystemExit):
+        autopilot._acquire_single_instance_lock()  # second attempt refused
+
+
+def test_single_instance_lock_takes_over_stale_lock(tmp_path, monkeypatch):
+    import autopilot
+
+    lock_path = tmp_path / "autopilot.lock"
+    lock_path.write_text("999999")  # a PID that isn't actually running
+    monkeypatch.setattr(autopilot, "_LOCK_PATH", str(lock_path))
+    monkeypatch.setattr(autopilot, "_pid_is_running", lambda pid: False)  # stale
+
+    autopilot._acquire_single_instance_lock()  # does not raise — takes over
+    assert lock_path.read_text().strip() == str(__import__("os").getpid())
+
+
+def test_release_single_instance_lock_removes_file(tmp_path, monkeypatch):
+    import autopilot
+
+    lock_path = tmp_path / "autopilot.lock"
+    lock_path.write_text(str(__import__("os").getpid()))
+    monkeypatch.setattr(autopilot, "_LOCK_PATH", str(lock_path))
+
+    autopilot._release_single_instance_lock()
+    assert not lock_path.exists()
+
+
+def test_scan_once_keeps_error_banner_when_one_ticker_errors_and_another_succeeds():
+    from autopilot import CycleConfig, scan_once
+
+    cur = _FakeCursor(
+        fetchall_results=[[], [], []],  # only the healthy ticker reaches process_ticker's queries
+        fetchone_results=[{"total": Decimal("0")}, {"id": 1}],
+    )
+    trade_client = _FakeTradeClient()
+
+    def broken_quotes_fn(tickers):
+        return {"GOOD": {"close": "100"}, "BAD": {"close": "100"}}
+
+    calls = {"n": 0}
+
+    class _SometimesBrokenGemini:
+        def __init__(self):
+            self.models = SimpleNamespace(generate_content=self._generate)
+
+        def _generate(self, model, contents, config):
+            calls["n"] += 1
+            if "BAD" in contents:
+                raise RuntimeError("boom")
+            return SimpleNamespace(text=json.dumps(
+                {"action": "HOLD", "ticker": "GOOD", "size": 0, "confidence": 0.7, "reasoning": "ok", "risk_flags": []}
+            ))
+
+    config = CycleConfig(
+        watchlist=["GOOD", "BAD"], interval_seconds=900, limits=_limits(),
+        system_prompt="test", paused=False,
+    )
+    recorded = []
+    import db.queries as queries_mod
+    import autopilot as autopilot_mod
+
+    def fake_record(cur, msg):
+        recorded.append(msg)
+
+    cleared = {"n": 0}
+
+    def fake_clear(cur):
+        cleared["n"] += 1
+
+    import types
+    orig_record = autopilot_mod.record_autopilot_error
+    orig_clear = autopilot_mod.clear_autopilot_error
+    autopilot_mod.record_autopilot_error = fake_record
+    autopilot_mod.clear_autopilot_error = fake_clear
+    try:
+        scan_once(
+            "test", "acct-1", trade_client, cur, config,
+            quotes_fn=broken_quotes_fn, decision_client=_SometimesBrokenGemini(),
+            bars_fn=lambda tickers: {}, intraday_fn=lambda tickers: {},
+        )
+    finally:
+        autopilot_mod.record_autopilot_error = orig_record
+        autopilot_mod.clear_autopilot_error = orig_clear
+
+    assert recorded, "the BAD ticker's error should have been recorded"
+    assert cleared["n"] == 0, "must NOT clear the error just because GOOD succeeded in the same cycle"
