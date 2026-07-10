@@ -150,6 +150,22 @@ Plus a spread guard: BUYs are skipped when bid-ask spread > MAX_BUY_SPREAD_PCT
 code, not suggestions — the prompt repeats them so the model doesn't
 propose what the code will block, but enforcement is deterministic.
 
+## Risk posture change (2026-07-10)
+Owner explicitly wants more volatility given the small account size ("not
+all my money"). Chose: keep the deterministic risk layer fully active
+(no loosening/removal — that was explicitly declined), but concentrate the
+watchlist. `bot_settings` now: watchlist = TQQQ,SOXL,UPRO,SQQQ,SOXS only
+(dropped all plain stocks, broad ETFs, and the 1x SH); max_position_value
+raised 60->100. max_exposure_pct (0.95) and max_daily_loss ($30) left
+unchanged — the daily-loss halt is the backstop the owner chose to keep.
+Strategy prompt rewritten around an all-leveraged universe: trend-only
+entries (never counter-trend "looks tired" bets — the single costliest
+mistake from the first sessions), faster profit-taking given 3x moves,
+strict loss-cutting (no averaging down on a 3x instrument). Revisit the
+$30 daily-loss halt if it starts triggering most sessions — that would
+mean the position cap increase made it too easy to hit before the code
+guards even get a chance to work.
+
 ## Current phase
 Live (production, region "my") trading API confirmed working 2026-07-05 via
 a read-only probe: token flow OK (first token takes ~2 min to activate,
