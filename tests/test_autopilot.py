@@ -632,3 +632,33 @@ def test_scan_once_keeps_error_banner_when_one_ticker_errors_and_another_succeed
 
     assert recorded, "the BAD ticker's error should have been recorded"
     assert cleared["n"] == 0, "must NOT clear the error just because GOOD succeeded in the same cycle"
+
+
+def test_auto_confirm_live_trading_never_prompts_and_fetches_balance(monkeypatch):
+    from autopilot import _auto_confirm_live_trading
+
+    trade_client = _FakeTradeClient(balance={"total_cash_balance": "305.71", "total_market_value": "0"})
+
+    def _boom(*a, **kw):
+        raise AssertionError("must never call input() in the auto-confirm path")
+
+    monkeypatch.setattr("builtins.input", _boom)
+    notified = {}
+    monkeypatch.setattr(
+        "autopilot._notify_windows", lambda title, msg: notified.update(title=title, msg=msg)
+    )
+
+    _auto_confirm_live_trading("acct-1", trade_client)  # must not raise, must not prompt
+
+    assert notified["title"] == "Rext TradingBot"
+    assert "305.71" in notified["msg"]
+
+
+def test_notify_windows_never_raises_on_subprocess_failure(monkeypatch):
+    from autopilot import _notify_windows
+
+    def _boom(*a, **kw):
+        raise OSError("no powershell here")
+
+    monkeypatch.setattr("autopilot.subprocess.Popen", _boom)
+    _notify_windows("t", "m")  # must swallow the error, not propagate

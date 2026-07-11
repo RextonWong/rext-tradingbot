@@ -84,9 +84,32 @@ built so flipping to live is a simple, deliberate config change, not a rewrite.
   inside `place_order()` itself and no repeated warning banner; per-order
   human-in-the-loop confirmation was tried and explicitly rejected — it
   defeats the point of an autopilot. Don't reintroduce it.
+- **Scheduled/unattended launches skip even the one-time confirmation** —
+  explicitly requested 2026-07-11 so the bot can start on its own every
+  weekday evening without anyone present. `AUTOPILOT_AUTO_CONFIRM_LIVE=1`
+  (set only by `start_autopilot_scheduled.bat`, never in `.env`) routes
+  through `autopilot._auto_confirm_live_trading()` instead of the typed
+  prompt: it still fetches and logs the real account id + buying power
+  (audit trail, persistent log file) and fires a best-effort Windows
+  desktop notification, but does not block on any human action. This is a
+  third, opt-in path alongside the typed prompt and the dashboard-confirm
+  button — manual double-click launches (`start_autopilot.bat`) are
+  untouched and still require typed "yes". Two Windows Scheduled Tasks
+  drive it: `RextTradingBot-Start` (weekdays 9:15pm) and
+  `RextTradingBot-Stop` (Tue-Sat 4:15am, force-kill). Both fire only while
+  the machine is on — no wake-from-off. Fixed clock times, not DST-aware;
+  revisit both when US clocks change (currently tuned for EDT).
 - There is no "auto-graduate" from test to live. The human flips the
-  `WEBULL_ENV` switch and answers the one startup prompt; after that the
-  bot runs unattended.
+  `WEBULL_ENV` switch; interactively that still means answering the typed
+  prompt, but the scheduled path above is a deliberate, explicit exception
+  the owner asked for — not a loophole, don't extend it further (e.g. don't
+  make AUTOPILOT_AUTO_CONFIRM_LIVE default-on or settable from the
+  dashboard) without the same kind of explicit ask.
+- Single-instance lock (`autopilot.lock`, gitignored): a second autopilot
+  refuses to start while one is already running — added after a 2026-07-10
+  incident where two concurrent processes likely caused a stop-loss SELL to
+  silently never execute for 4+ hours. Every session's output also logs to
+  `autopilot_run_YYYY-MM-DD.log` for post-mortem debugging.
 - API keys/secrets: loaded from environment variables only (`GOOGLE_API_KEY`,
   Webull keys, etc). Never hardcoded, never logged, never committed. `.env`
   is gitignored.

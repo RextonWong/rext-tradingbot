@@ -698,6 +698,51 @@ def _enable_persistent_logging():
     print(f"[autopilot] session output also logging to {log_path}")
 
 
+def _notify_windows(title: str, message: str) -> None:
+    """Best-effort desktop balloon notification via .NET WinForms (built
+    into Windows, no extra install). Never raises — a notification failing
+    must not stop the bot from trading.
+    """
+    ps = (
+        "Add-Type -AssemblyName System.Windows.Forms; "
+        "$n = New-Object System.Windows.Forms.NotifyIcon; "
+        "$n.Icon = [System.Drawing.SystemIcons]::Information; "
+        f"$n.BalloonTipTitle = '{title}'; "
+        f"$n.BalloonTipText = '{message}'; "
+        "$n.Visible = $true; "
+        "$n.ShowBalloonTip(15000); "
+        "Start-Sleep -Seconds 1"
+    )
+    try:
+        subprocess.Popen(
+            ["powershell.exe", "-NoProfile", "-WindowStyle", "Hidden", "-Command", ps],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+        )
+    except Exception as exc:
+        print(f"[autopilot] desktop notification failed (non-fatal): {exc}")
+
+
+def _auto_confirm_live_trading(account_id: str, trade_client) -> None:
+    """Unattended live-session start for the scheduled/automatic launch —
+    the owner explicitly asked to remove the typed "yes" for this path only
+    (2026-07-11). Still fetches and logs the real account id + buying power
+    for the audit trail, and fires a desktop notification, but does not
+    block on any human action. The typed prompt (confirm_live_trading) and
+    the dashboard button (_wait_for_dashboard_confirmation) are untouched
+    for manual/headless-but-attended launches — this is a separate, opt-in
+    third path, gated by AUTOPILOT_AUTO_CONFIRM_LIVE, not a replacement.
+    """
+    balance = get_balance_summary(account_id, trade_client)
+    print("=" * 60)
+    print("WEBULL_ENV=my — LIVE TRADING MODE (scheduled, unattended start)")
+    print(f"Account ID: {account_id}")
+    print(f"Account balance/buying power: {balance}")
+    print("AUTOPILOT_AUTO_CONFIRM_LIVE is set — proceeding without a typed confirmation.")
+    print("=" * 60)
+    cash = balance.get("total_cash_balance", "?")
+    _notify_windows("Rext TradingBot", f"Live trading started automatically. Cash: ${cash}")
+
+
 def main():
     _enable_persistent_logging()
     _acquire_single_instance_lock()
@@ -713,7 +758,9 @@ def _main_inner():
     trade_client, account_id = _connect_webull(pid, env)
 
     if env == "my":
-        if sys.stdin is not None and sys.stdin.isatty():
+        if os.environ.get("AUTOPILOT_AUTO_CONFIRM_LIVE") == "1":
+            _auto_confirm_live_trading(account_id, trade_client)
+        elif sys.stdin is not None and sys.stdin.isatty():
             if not confirm_live_trading(account_id, trade_client=trade_client):
                 print("Live trading not confirmed — exiting without starting the autopilot.")
                 return
