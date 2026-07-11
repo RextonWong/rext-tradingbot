@@ -90,8 +90,13 @@ built so flipping to live is a simple, deliberate config change, not a rewrite.
   (set only by `start_autopilot_scheduled.bat`, never in `.env`) routes
   through `autopilot._auto_confirm_live_trading()` instead of the typed
   prompt: it still fetches and logs the real account id + buying power
-  (audit trail, persistent log file) and fires a best-effort Windows
-  desktop notification, but does not block on any human action. This is a
+  (audit trail, persistent log file) and fires both a best-effort Windows
+  desktop notification and a Telegram message (`notify.py`, added
+  2026-07-11 — the Windows balloon alone was judged too easy to miss;
+  Telegram is a real phone push). `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`
+  in `.env`; `notify_telegram()` is a no-op (not an error) if unset, and
+  never raises — a failed notification must not stop the bot from trading.
+  Neither notification blocks on any human action. This is a
   third, opt-in path alongside the typed prompt and the dashboard-confirm
   button — manual double-click launches (`start_autopilot.bat`) are
   untouched and still require typed "yes". Two Windows Scheduled Tasks

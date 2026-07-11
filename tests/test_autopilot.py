@@ -647,11 +647,14 @@ def test_auto_confirm_live_trading_never_prompts_and_fetches_balance(monkeypatch
     monkeypatch.setattr(
         "autopilot._notify_windows", lambda title, msg: notified.update(title=title, msg=msg)
     )
+    telegram_calls = []
+    monkeypatch.setattr("autopilot.notify_telegram", lambda msg: telegram_calls.append(msg) or True)
 
     _auto_confirm_live_trading("acct-1", trade_client)  # must not raise, must not prompt
 
     assert notified["title"] == "Rext TradingBot"
     assert "305.71" in notified["msg"]
+    assert telegram_calls and "305.71" in telegram_calls[0]  # Telegram gets the same info
 
 
 def test_notify_windows_never_raises_on_subprocess_failure(monkeypatch):

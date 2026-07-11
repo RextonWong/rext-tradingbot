@@ -8,3 +8,4 @@ pytest
 webull-openapi-python-sdk
 streamlit
 altair
+requests

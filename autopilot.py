@@ -38,6 +38,7 @@ load_dotenv()
 from data.bars import get_daily_bars, get_intraday_bars
 from data.quotes import get_quotes
 from db.connection import get_connection
+from notify import notify_telegram
 from db.queries import (
     apply_fill_to_position,
     clear_autopilot_error,
@@ -741,6 +742,8 @@ def _auto_confirm_live_trading(account_id: str, trade_client) -> None:
     print("=" * 60)
     cash = balance.get("total_cash_balance", "?")
     _notify_windows("Rext TradingBot", f"Live trading started automatically. Cash: ${cash}")
+    sent = notify_telegram(f"\U0001F7E2 Rext TradingBot: live session started. Cash available: ${cash}")
+    print(f"[autopilot] Telegram notification {'sent' if sent else 'not sent (check TELEGRAM_* env vars)'}")
 
 
 def main():
