@@ -214,11 +214,27 @@ def wait_for_fill(
         return FillOutcome("unknown", filled_qty, avg_price, raw)
 
     if cancel_if_unfilled:
-        cancelled = cancel_order(account_id, client_order_id, trade_client)
-        if not cancelled:
+        cancel_accepted = cancel_order(account_id, client_order_id, trade_client)
+
+        # The cancel API accepting the request (HTTP 200) does not mean the
+        # order didn't fill in the race between our last poll and the cancel
+        # reaching the matching engine. Confirmed live 2026-07-13: an order
+        # timed out here, got marked "cancelled", and actually filled ~2
+        # minutes later per Webull's own order history — we'd already
+        # stopped watching, so the position record went stale for days
+        # until manually reconciled. One final status check closes that gap
+        # before committing to "cancelled".
+        final_res = trade_client.order_v3.get_order_detail(account_id, client_order_id)
+        if final_res.status_code == 200:
+            final_status, final_qty, final_price = _order_detail_fields(final_res.json())
+            if final_status in _FILLED_STATUSES:
+                return FillOutcome("filled", final_qty, final_price, final_res.json())
+            if final_qty > 0:
+                return FillOutcome("partial", final_qty, final_price, final_res.json())
+
+        if not cancel_accepted:
             print(f"[trade] WARNING: cancel of {client_order_id} did not succeed; order may still be live")
             return FillOutcome("submitted", filled_qty, avg_price, raw)
-        final = "partial" if filled_qty > 0 else "cancelled"
-        return FillOutcome(final, filled_qty, avg_price, raw)
+        return FillOutcome("cancelled", filled_qty, avg_price, raw)
 
     return FillOutcome("partial" if filled_qty > 0 else "submitted", filled_qty, avg_price, raw)

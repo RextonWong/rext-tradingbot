@@ -105,22 +105,26 @@ def test_confirm_live_trading_declines_on_anything_but_yes(monkeypatch):
 
 
 class _FakeDetailOrderV3:
-    def __init__(self, detail_body, cancel_ok=True):
+    def __init__(self, detail_body, cancel_ok=True, post_cancel_body=None):
         self._detail_body = detail_body
         self._cancel_ok = cancel_ok
+        # simulates the order's real state changing (e.g. it fills) between
+        # our last poll and the post-cancel verification check
+        self._post_cancel_body = post_cancel_body
         self.cancel_calls = []
 
     def get_order_detail(self, account_id, client_order_id):
-        return SimpleNamespace(status_code=200, json=lambda: self._detail_body, text="")
+        body = self._post_cancel_body if (self._post_cancel_body and self.cancel_calls) else self._detail_body
+        return SimpleNamespace(status_code=200, json=lambda: body, text="")
 
     def cancel_order(self, account_id, client_order_id):
         self.cancel_calls.append(client_order_id)
         return SimpleNamespace(status_code=200 if self._cancel_ok else 500, json=lambda: {}, text="")
 
 
-def _detail_client(body, cancel_ok=True):
+def _detail_client(body, cancel_ok=True, post_cancel_body=None):
     client = SimpleNamespace()
-    client.order_v3 = _FakeDetailOrderV3(body, cancel_ok)
+    client.order_v3 = _FakeDetailOrderV3(body, cancel_ok, post_cancel_body)
     return client
 
 
@@ -166,3 +170,39 @@ def test_wait_for_fill_unwraps_data_and_orders_wrappers():
     outcome = wait_for_fill("acct-1", "ord-1", trade_client=_detail_client(body), timeout_seconds=0)
     assert outcome.status == "filled"
     assert outcome.filled_quantity == Decimal("2")
+
+
+def test_wait_for_fill_catches_a_fill_that_races_the_cancel():
+    # Reproduces the 2026-07-13 incident: still unfilled at timeout, we
+    # cancel, but the order actually filled moments later. The post-cancel
+    # verification check must catch this instead of reporting "cancelled".
+    client = _detail_client(
+        {"order_status": "PENDING", "filled_quantity": "0"},
+        post_cancel_body={"order_status": "FILLED", "filled_quantity": "1", "avg_filled_price": "74.59"},
+    )
+    outcome = wait_for_fill("acct-1", "ord-1", trade_client=client, timeout_seconds=0)
+    assert outcome.status == "filled"
+    assert outcome.filled_quantity == Decimal("1")
+    assert outcome.avg_fill_price == Decimal("74.59")
+    assert client.order_v3.cancel_calls == ["ord-1"]  # cancel was still attempted
+
+
+def test_wait_for_fill_catches_a_partial_fill_that_races_the_cancel():
+    client = _detail_client(
+        {"order_status": "PENDING", "filled_quantity": "0"},
+        post_cancel_body={"order_status": "PARTIAL_FILLED", "filled_quantity": "0.5", "avg_filled_price": "74.59"},
+    )
+    outcome = wait_for_fill("acct-1", "ord-1", trade_client=client, timeout_seconds=0)
+    assert outcome.status == "partial"
+    assert outcome.filled_quantity == Decimal("0.5")
+
+
+def test_wait_for_fill_confirms_genuine_cancellation_when_no_race_occurs():
+    # The common case: cancel succeeds and the order really is dead — must
+    # still report "cancelled", not regress to always claiming a fill.
+    client = _detail_client(
+        {"order_status": "PENDING", "filled_quantity": "0"},
+        post_cancel_body={"order_status": "CANCELLED", "filled_quantity": "0"},
+    )
+    outcome = wait_for_fill("acct-1", "ord-1", trade_client=client, timeout_seconds=0)
+    assert outcome.status == "cancelled"
