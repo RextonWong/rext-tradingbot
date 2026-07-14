@@ -178,6 +178,29 @@ Plus a spread guard: BUYs are skipped when bid-ask spread > MAX_BUY_SPREAD_PCT
 code, not suggestions — the prompt repeats them so the model doesn't
 propose what the code will block, but enforcement is deterministic.
 
+## Strategy overhaul: regime following (2026-07-13)
+After the first week closed 3 winners / 9 losers (-$11.28 realized, avg
+loss 2x avg win, biggest losses from 3x ETFs stop-cut at -3% — which is
+inside ONE normal day's range for a 3x instrument), the strategy was
+rebuilt around the only leveraged-ETF approach with robust public backtest
+evidence: a moving-average regime filter (long 3x only while the underlying
+index is above its long-term SMAs; inverse only in a confirmed downtrend;
+cash when mixed). Key changes:
+- `data/indicators.py`: SMA20/50/200, ATR14, regime classification —
+  computed deterministically in code, never delegated to the LLM.
+- Every decision now includes a MARKET REGIME block (QQQ/SPY/SOXX daily
+  trend, from 210-bar history) plus the ticker's own indicators. The model
+  is instructed to never act against the regime label.
+- Exits are ATR-scaled (1.5x ATR stop, ~5-9% on a 3x ETF; profit-taking
+  ~2x ATR), replacing the fixed -3% rule that was harvesting noise.
+- Intended pace: 0-3 trades/WEEK, holds of days-to-weeks. The prompt frames
+  cash as a position.
+- `autopilot.reconcile_positions()` runs at every live session start:
+  positions table is forced to match Webull's position API (the broker is
+  the source of truth; our table is a cache). Added after the 2026-07-13
+  cancel-fill race left a phantom TQQQ share in the DB for 3 days of
+  SELL_SHORT rejections. Drift corrections are Telegram-notified.
+
 ## Risk posture change (2026-07-10)
 Owner explicitly wants more volatility given the small account size ("not
 all my money"). Chose: keep the deterministic risk layer fully active

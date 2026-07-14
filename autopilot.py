@@ -36,6 +36,7 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from data.bars import get_daily_bars, get_intraday_bars
+from data.indicators import regime_line, ticker_indicators
 from data.quotes import get_quotes
 from db.connection import get_connection
 from notify import notify_telegram
@@ -48,6 +49,7 @@ from db.queries import (
     get_position_snapshot,
     get_recent_fills_for_ticker,
     get_settings,
+    set_position_quantity,
     insert_decision,
     insert_equity_snapshot,
     insert_trade,
@@ -79,6 +81,16 @@ STALE_QUOTE_MAX_AGE_SECONDS = 600      # skip a ticker (no Gemini call) when its
 MAX_BUY_SPREAD_PCT = Decimal("0.01")   # skip BUYs when bid-ask spread exceeds 1% of mid (bad market-order economics)
 TRADE_COOLDOWN_HOURS = 3               # no rebuy after a sell, and no exit after a buy, within this window...
 COOLDOWN_LOSS_OVERRIDE_PCT = Decimal("-0.03")  # ...unless the position is down more than 3% (cut real losers anytime)
+
+# Market-regime context (2026-07-13 strategy overhaul): each underlying
+# index proxy's daily trend is computed in code and shown with EVERY ticker
+# decision, so the model can apply the regime-filter rules (the one
+# leveraged-ETF approach with robust public backtest evidence) instead of
+# judging each ticker blind to the overall tape.
+REGIME_PROXIES = {"QQQ": "QQQ / Nasdaq-100 (drives TQQQ & SQQQ)",
+                  "SPY": "SPY / S&P 500 (drives UPRO)",
+                  "SOXX": "SOXX / semiconductors (drives SOXL & SOXS)"}
+DAILY_BARS_COUNT = 210  # enough history for SMA200; context only displays the last 30
 
 DEFAULT_SYSTEM_PROMPT = (
     "You are a conservative equity trading decision engine for a small retail "
@@ -238,18 +250,30 @@ def _account_state(cur, env, equity: Decimal) -> AccountState:
 
 
 def build_market_data(ticker, prices: QuotePrices, bars: list[dict] | None, position: dict | None,
-                      intraday_bars: list[dict] | None = None, recent_fills: list[dict] | None = None) -> str:
-    """The full decision context for one ticker: live quote, daily + 15-min
-    OHLCV history, the bot's own position, and its recent trades in this
-    ticker — so the model can judge trend, time entries, and avoid reversing
-    itself.
+                      intraday_bars: list[dict] | None = None, recent_fills: list[dict] | None = None,
+                      regime_text: str | None = None) -> str:
+    """The full decision context for one ticker: market regime, live quote,
+    computed indicators, daily + 15-min OHLCV history, the bot's own
+    position, and its recent trades in this ticker.
     """
     lines = [f"Ticker: {ticker}."]
+    if regime_text:
+        lines.append("MARKET REGIME (computed, daily bars):")
+        lines.append(regime_text)
     bid = f"{prices.bid}" if prices.bid is not None else "n/a"
     ask = f"{prices.ask}" if prices.ask is not None else "n/a"
     lines.append(f"Current quote: bid {bid}, ask {ask}, mid {prices.mid:.4f}.")
 
     if bars:
+        ind = ticker_indicators(bars)
+        ind_parts = []
+        for key, label in (("sma20", "SMA20"), ("sma50", "SMA50"), ("sma200", "SMA200")):
+            if ind.get(key):
+                ind_parts.append(f"{label} {ind[key]:.2f}")
+        if ind.get("atr14"):
+            ind_parts.append(f"ATR14 {ind['atr14']:.2f} ({ind['atr_pct']:.1f}% of price — one normal day's range)")
+        if ind_parts:
+            lines.append(f"{ticker} indicators: " + ", ".join(ind_parts) + ".")
         lines.append("Recent daily bars, newest first (date O/H/L/C, volume):")
         for b in bars[:30]:
             date = str(b.get("time", ""))[:10]
@@ -304,7 +328,8 @@ def _quote_age_seconds(quote: dict) -> float | None:
 
 
 def process_ticker(env, account_id, trade_client, cur, limits, equity, ticker, quote,
-                   decision_client=None, system_prompt=DEFAULT_SYSTEM_PROMPT, bars=None, intraday_bars=None):
+                   decision_client=None, system_prompt=DEFAULT_SYSTEM_PROMPT, bars=None, intraday_bars=None,
+                   regime_text=None):
     """Quote -> decide -> risk-check -> (maybe) execute -> poll fill -> log,
     for one ticker. Every decision is logged, including HOLDs and vetoes.
     Positions/P&L are only updated with what Webull confirms actually filled.
@@ -322,7 +347,7 @@ def process_ticker(env, account_id, trade_client, cur, limits, equity, ticker, q
     prices = extract_prices(quote)
     position = get_position_snapshot(cur, env).get(ticker)
     recent_fills = get_recent_fills_for_ticker(cur, env, ticker)
-    market_data = build_market_data(ticker, prices, bars, position, intraday_bars, recent_fills)
+    market_data = build_market_data(ticker, prices, bars, position, intraday_bars, recent_fills, regime_text)
     decision = get_decision(system_prompt, market_data, client=decision_client)
 
     account = _account_state(cur, env, equity)
@@ -473,6 +498,22 @@ def process_ticker(env, account_id, trade_client, cur, limits, equity, ticker, q
     return decision_id, None
 
 
+def _build_regime_text(bars_fn) -> str | None:
+    """Compute the market-regime block from the index proxies' daily bars.
+    None (with a loud print) when the data can't be fetched — the model is
+    told the regime is unavailable rather than shown something stale.
+    """
+    try:
+        proxy_bars = bars_fn(list(REGIME_PROXIES), DAILY_BARS_COUNT)
+    except TypeError:
+        proxy_bars = bars_fn(list(REGIME_PROXIES))  # test fakes without a count param
+    except Exception as exc:
+        print(f"[autopilot] regime bars fetch failed (non-fatal): {exc}")
+        return None
+    lines = [regime_line(label, proxy_bars.get(sym) or []) for sym, label in REGIME_PROXIES.items()]
+    return "\n".join(lines)
+
+
 def scan_once(env, account_id, trade_client, cur, config: CycleConfig, quotes_fn=get_quotes,
               decision_client=None, bars_fn=get_daily_bars, intraday_fn=get_intraday_bars):
     """One full pass over the watchlist. Never lets one bad ticker, or a
@@ -493,7 +534,9 @@ def scan_once(env, account_id, trade_client, cur, config: CycleConfig, quotes_fn
         return
 
     try:
-        all_bars = bars_fn(config.watchlist)
+        all_bars = bars_fn(config.watchlist, DAILY_BARS_COUNT)
+    except TypeError:
+        all_bars = bars_fn(config.watchlist)  # test fakes without a count param
     except Exception as exc:
         print(f"[autopilot] bars fetch failed, decisions will be quote-only this cycle: {exc}")
         all_bars = {}
@@ -502,6 +545,8 @@ def scan_once(env, account_id, trade_client, cur, config: CycleConfig, quotes_fn
     except Exception as exc:
         print(f"[autopilot] intraday bars fetch failed (non-fatal): {exc}")
         all_intraday = {}
+
+    regime_text = _build_regime_text(bars_fn)
 
     equity = _fetch_equity(trade_client, account_id, env)
     if equity is None:
@@ -518,7 +563,7 @@ def scan_once(env, account_id, trade_client, cur, config: CycleConfig, quotes_fn
             decision_id, _ = process_ticker(
                 env, account_id, trade_client, cur, config.limits, equity, ticker, quote,
                 decision_client, system_prompt=config.system_prompt, bars=all_bars.get(ticker),
-                intraday_bars=all_intraday.get(ticker),
+                intraday_bars=all_intraday.get(ticker), regime_text=regime_text,
             )
             if decision_id is not None:
                 any_decision_succeeded = True
@@ -554,6 +599,53 @@ def scan_once(env, account_id, trade_client, cur, config: CycleConfig, quotes_fn
             clear_autopilot_error(cur)
         except Exception as db_exc:
             print(f"[autopilot] could not clear error state: {db_exc}")
+
+
+def reconcile_positions(trade_client, account_id, env) -> None:
+    """Sync our positions table to Webull's authoritative position API at
+    session start. Added after the 2026-07-13 incident: a cancel-fill race
+    left the DB believing in a TQQQ share Webull had already sold, and the
+    bot spent days trying to sell phantom stock (SELL_SHORT rejections).
+    The broker's statement is the source of truth; our table is a cache.
+    """
+    try:
+        res = trade_client.account_v2.get_account_position(account_id)
+        if res.status_code != 200:
+            print(f"[autopilot] position reconciliation skipped: HTTP {res.status_code}")
+            return
+        body = res.json()
+        webull = {p["symbol"]: p for p in body if isinstance(p, dict) and p.get("symbol")} if isinstance(body, list) else {}
+    except Exception as exc:
+        print(f"[autopilot] position reconciliation skipped ({exc})")
+        return
+
+    drift = []
+    try:
+        with get_connection() as conn, conn.cursor() as cur:
+            db_positions = get_position_snapshot(cur, env)
+            for ticker, pos in db_positions.items():
+                db_qty = Decimal(str(pos["quantity"]))
+                wb = webull.get(ticker)
+                wb_qty = Decimal(str(wb["quantity"])) if wb else Decimal(0)
+                if wb_qty != db_qty:
+                    drift.append(f"{ticker}: db={db_qty} -> webull={wb_qty}")
+                    cost = Decimal(str(wb["cost_price"])) if wb and wb.get("cost_price") else Decimal(str(pos["avg_cost"]))
+                    set_position_quantity(cur, env, ticker, wb_qty, cost)
+            for ticker, wb in webull.items():
+                if ticker not in db_positions and Decimal(str(wb["quantity"])) > 0:
+                    drift.append(f"{ticker}: db=0 -> webull={wb['quantity']}")
+                    set_position_quantity(cur, env, ticker, Decimal(str(wb["quantity"])), Decimal(str(wb.get("cost_price") or 0)))
+            conn.commit()
+    except Exception as exc:
+        print(f"[autopilot] position reconciliation failed ({exc})")
+        return
+
+    if drift:
+        summary = "; ".join(drift)
+        print(f"[autopilot] POSITION DRIFT corrected from Webull's records: {summary}")
+        notify_telegram(f"⚠️ Rext TradingBot: position drift corrected at startup — {summary}")
+    else:
+        print("[autopilot] positions reconciled with Webull: no drift")
 
 
 def _connect_webull(pid, env):
@@ -770,6 +862,7 @@ def _main_inner():
         else:
             _wait_for_dashboard_confirmation(trade_client, account_id, pid, env)
         print("Live trading confirmed for this session. The autopilot will now place real orders automatically.")
+        reconcile_positions(trade_client, account_id, env)
 
     print(f"[autopilot] starting: env={env} pid={pid} account={account_id} (settings live in bot_settings)")
     first_cycle = True

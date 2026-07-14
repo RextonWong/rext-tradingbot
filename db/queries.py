@@ -152,6 +152,20 @@ def apply_fill_to_position(cur, env, ticker, side, quantity, price):
     return realized_pnl_delta
 
 
+def set_position_quantity(cur, env, ticker, quantity, avg_cost):
+    """Reconciliation write: force a position row to match the broker's
+    authoritative statement (Webull's position API). Leaves realized_pnl
+    untouched — reconciliation corrects state drift, it doesn't invent P&L.
+    """
+    cur.execute(
+        "INSERT INTO positions (env, ticker, quantity, avg_cost, realized_pnl, updated_at) "
+        "VALUES (%s, %s, %s, %s, 0, now()) "
+        "ON CONFLICT (env, ticker) DO UPDATE SET "
+        "quantity = EXCLUDED.quantity, avg_cost = EXCLUDED.avg_cost, updated_at = now()",
+        (env, ticker, quantity, avg_cost),
+    )
+
+
 def get_position_snapshot(cur, env):
     """{ticker: {"quantity": ..., "avg_cost": ...}} for every open position —
     used to build risk.checks.AccountState.position_value_by_ticker.
