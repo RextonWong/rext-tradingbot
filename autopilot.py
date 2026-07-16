@@ -47,6 +47,7 @@ from data.indicators import (
 from data.quotes import get_quotes
 from db.connection import get_connection
 from notify import notify_telegram
+from research.pull_memory import sync_market_memory
 from db.queries import (
     apply_fill_to_position,
     clear_autopilot_error,
@@ -914,6 +915,8 @@ def _main_inner():
             _wait_for_dashboard_confirmation(trade_client, account_id, pid, env)
         print("Live trading confirmed for this session. The autopilot will now place real orders automatically.")
         reconcile_positions(trade_client, account_id, env)
+
+    sync_market_memory()  # best-effort weekly research pull — never blocks startup
 
     print(f"[autopilot] starting: env={env} pid={pid} account={account_id} (settings live in bot_settings)")
     first_cycle = True

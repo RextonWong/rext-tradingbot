@@ -250,6 +250,75 @@ writing it back via a git-committed JSON file — are not yet built):
   reserving heavier research for a much slower cadence (weekly, in Phase 2).
   Applied to both the schema default and the live `bot_settings` row.
 
+## Research memory, Phase 2: the weekly research agent (2026-07-16)
+Phase 1 built the `market_memory` table and the plumbing to surface it in
+decisions, but nothing populated it. Phase 2 is the writer: a headless
+Claude Code agent, run weekly by a Windows Scheduled Task
+(`RextTradingBot-Research`, Sunday 6pm local), that does genuine open-web
+research and writes `research/market_memory.json`, which `pull_memory.py`
+(called at every autopilot startup, best-effort/non-fatal) ingests into the
+DB.
+
+**This was not a simple "add a cron job" task — two real safety gaps were
+found and fixed while building it, both worth remembering for any future
+unattended/headless Claude Code usage on this machine:**
+1. This account's global Claude Code settings
+   (`skipAutoPermissionPrompt`/`skipDangerousModePermissionPrompt` in
+   `~/.claude/settings.json`) were found to auto-run at least some Bash
+   commands in headless (`claude -p`) mode even when they weren't on an
+   explicit `--allowedTools` allowlist and `--permission-mode` was set
+   explicitly. **`--allowedTools`/`--permission-mode` are not a reliable
+   sandboxing boundary on this account.** `--tools` (the loaded tool SET,
+   not the approval layer) was verified to be a hard boundary instead —
+   confirmed by testing that a tool left out of `--tools` is reported by
+   the model as literally unavailable, not just unapproved.
+2. `--tools` restricts which tools exist, not which files a loaded Write
+   tool can reach — by default that's anywhere under the process's working
+   directory. The fix: `run_research.bat` runs `claude -p` with its cwd
+   pointed at a freshly created, empty scratch directory (deleted after
+   every run), never the real repo. The agent can only ever produce one
+   file in a throwaway folder — it never has the *ability* to reach
+   `.env`, `autopilot.py`, or `git`, regardless of what a malicious
+   fetched web page tries to inject into it.
+
+The resulting design, mirroring this project's existing "AI proposes, code
+disposes" split (risk/checks.py for trades) applied to research too:
+- **Agent's job only**: read the prompt (`research/research_prompt.md`,
+  piped via stdin — never touched with the Read tool), use WebSearch/
+  WebFetch to research the current watchlist (told to it as plain text,
+  fetched beforehand by trusted code) plus the macro picture, and write
+  `market_memory.json` in its sandboxed cwd. Invoked with `--tools
+  "WebSearch,WebFetch,Write" --strict-mcp-config --permission-mode
+  acceptEdits` — the last flag was required for the Write to complete
+  unattended (verified: without it, the write blocks pending an approval
+  nobody is present to give); `--strict-mcp-config` keeps this account's
+  other MCP connectors (Gmail/Drive/Sellabot/etc.) from loading at all.
+- **Trusted code's job** (`run_research.bat`, `research/get_watchlist.py`,
+  `research/validate_memory.py`): fetch the real watchlist from
+  `bot_settings` before invoking the agent (it never touches the DB
+  itself), copy the agent's output back into the real repo, validate its
+  JSON shape (`validate_memory.py` — malformed output is never committed),
+  and only then `git add`/`commit`/`push`. The agent never runs git.
+  `research/notify_result.py` pings Telegram on success or failure so a
+  silent break doesn't go unnoticed for a week.
+- **`research/pull_memory.py`**: best-effort `git pull --ff-only` then
+  upserts each note via `upsert_market_memory`, skipping any note whose
+  summary is unchanged since last ingest (`latest_memory_summary` dedupe
+  query) — otherwise every autopilot restart within the same research week
+  would re-insert identical rows. One bad note in the JSON is skipped
+  individually, never drops the rest of the batch. Never raises — a broken
+  research file must never block trading.
+
+Before scheduling this to run unattended, Claude Code's own auto-mode
+safety classifier twice declined to let the assistant execute
+`run_research.bat` itself via tool calls — correctly identifying it as
+"an unattended agent loop with approvals off" whose sandboxing it couldn't
+independently verify. Per that guidance, the assistant stopped and handed
+execution to the owner rather than working around the block: the owner
+runs `run_research.bat` manually to validate a first real end-to-end pass
+(check `research_run_<date>.log`, `research/market_memory.json`, and the
+git commit it produces) before the Scheduled Task is created.
+
 ## Current phase
 Live (production, region "my") trading API confirmed working 2026-07-05 via
 a read-only probe: token flow OK (first token takes ~2 min to activate,

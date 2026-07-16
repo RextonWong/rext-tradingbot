@@ -232,3 +232,16 @@ def test_get_all_latest_memory_groups_by_ticker_and_category():
     sql, params = cur.executed[0]
     assert "DISTINCT ON (ticker, category)" in sql
     assert params == (14,)
+
+
+def test_latest_memory_summary_returns_summary_or_none():
+    from db.queries import latest_memory_summary
+
+    cur = _FakeCursor(fetchone_results=[{"summary": "Beat earnings."}])
+    assert latest_memory_summary(cur, "AAPL", "news") == "Beat earnings."
+    sql, params = cur.executed[0]
+    assert "IS NOT DISTINCT FROM" in sql  # NULL-safe comparison for macro (ticker=NULL) notes
+    assert params == ("AAPL", "news")
+
+    cur = _FakeCursor(fetchone_results=[None])
+    assert latest_memory_summary(cur, "AAPL", "news") is None

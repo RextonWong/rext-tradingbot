@@ -378,6 +378,21 @@ def get_latest_macro_memory(cur, max_age_days=14):
     return cur.fetchall()
 
 
+def latest_memory_summary(cur, ticker, category):
+    """The most recent summary text for (ticker, category), any age — used
+    only to dedupe re-ingesting the same weekly research JSON on every
+    autopilot restart (get_latest_memory_for_ticker/get_latest_macro_memory
+    are for decision-context display and cap by max_age_days instead).
+    """
+    cur.execute(
+        "SELECT summary FROM market_memory WHERE ticker IS NOT DISTINCT FROM %s AND category = %s "
+        "ORDER BY created_at DESC LIMIT 1",
+        (ticker, category),
+    )
+    row = cur.fetchone()
+    return row["summary"] if row else None
+
+
 def get_all_latest_memory(cur, max_age_days=14):
     """Every ticker's + macro's latest notes in one query, for the
     dashboard's Market Memory section.
