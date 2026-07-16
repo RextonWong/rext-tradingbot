@@ -338,3 +338,54 @@ def get_equity_history(cur, env, days=7):
         (env, days),
     )
     return cur.fetchall()
+
+
+def upsert_market_memory(cur, *, ticker, category, summary, detail=None, sentiment=None, sources=None):
+    """Insert a fresh research note. Old notes for the same (ticker,
+    category) are not deleted — get_latest_memory only reads the newest, but
+    history stays queryable (e.g. for a future 'sentiment over time' view).
+    """
+    cur.execute(
+        "INSERT INTO market_memory (ticker, category, summary, detail, sentiment, sources) "
+        "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
+        (ticker, category, summary, detail, sentiment, Json(sources or [])),
+    )
+    return cur.fetchone()["id"]
+
+
+def get_latest_memory_for_ticker(cur, ticker, max_age_days=14):
+    """Newest note per category for one ticker, within max_age_days. Old
+    memory isn't shown to the decision engine at all — stale research is
+    worse than no research.
+    """
+    cur.execute(
+        "SELECT DISTINCT ON (category) category, summary, sentiment, created_at "
+        "FROM market_memory WHERE ticker = %s AND created_at > now() - make_interval(days => %s) "
+        "ORDER BY category, created_at DESC",
+        (ticker, max_age_days),
+    )
+    return cur.fetchall()
+
+
+def get_latest_macro_memory(cur, max_age_days=14):
+    """Newest global/macro notes (ticker IS NULL), one per category."""
+    cur.execute(
+        "SELECT DISTINCT ON (category) category, summary, sentiment, created_at "
+        "FROM market_memory WHERE ticker IS NULL AND created_at > now() - make_interval(days => %s) "
+        "ORDER BY category, created_at DESC",
+        (max_age_days,),
+    )
+    return cur.fetchall()
+
+
+def get_all_latest_memory(cur, max_age_days=14):
+    """Every ticker's + macro's latest notes in one query, for the
+    dashboard's Market Memory section.
+    """
+    cur.execute(
+        "SELECT DISTINCT ON (ticker, category) ticker, category, summary, detail, sentiment, sources, created_at "
+        "FROM market_memory WHERE created_at > now() - make_interval(days => %s) "
+        "ORDER BY ticker, category, created_at DESC",
+        (max_age_days,),
+    )
+    return cur.fetchall()

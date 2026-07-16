@@ -176,3 +176,59 @@ def test_get_pending_confirmation_ignores_old_requests():
     sql, _ = cur.executed[0]
     assert "confirmed_at IS NULL" in sql
     assert "24 hours" in sql
+
+
+def test_upsert_market_memory_inserts_row_with_defaults():
+    from db.queries import upsert_market_memory
+
+    cur = _FakeCursor(fetchone_results=[{"id": 5}])
+    memory_id = upsert_market_memory(cur, ticker="AAPL", category="news", summary="Beat earnings.")
+    assert memory_id == 5
+    sql, params = cur.executed[0]
+    assert "INSERT INTO market_memory" in sql
+    ticker, category, summary, detail, sentiment, sources = params
+    assert (ticker, category, summary) == ("AAPL", "news", "Beat earnings.")
+    assert detail is None and sentiment is None
+    assert sources.adapted == []  # psycopg2.extras.Json wraps the default []
+
+
+def test_upsert_market_memory_allows_null_ticker_for_macro_notes():
+    from db.queries import upsert_market_memory
+
+    cur = _FakeCursor(fetchone_results=[{"id": 6}])
+    upsert_market_memory(cur, ticker=None, category="macro", summary="Fed holds rates.", sentiment="neutral")
+    _, params = cur.executed[0]
+    assert params[0] is None
+    assert params[4] == "neutral"
+
+
+def test_get_latest_memory_for_ticker_scopes_to_ticker_and_recency():
+    from db.queries import get_latest_memory_for_ticker
+
+    cur = _FakeCursor(fetchall_results=[[{"category": "news", "summary": "x", "sentiment": None, "created_at": None}]])
+    rows = get_latest_memory_for_ticker(cur, "TQQQ", max_age_days=14)
+    assert len(rows) == 1
+    sql, params = cur.executed[0]
+    assert "DISTINCT ON (category)" in sql
+    assert "ticker = %s" in sql
+    assert params == ("TQQQ", 14)
+
+
+def test_get_latest_macro_memory_filters_null_ticker():
+    from db.queries import get_latest_macro_memory
+
+    cur = _FakeCursor(fetchall_results=[[]])
+    get_latest_macro_memory(cur, max_age_days=14)
+    sql, params = cur.executed[0]
+    assert "ticker IS NULL" in sql
+    assert params == (14,)
+
+
+def test_get_all_latest_memory_groups_by_ticker_and_category():
+    from db.queries import get_all_latest_memory
+
+    cur = _FakeCursor(fetchall_results=[[]])
+    get_all_latest_memory(cur, max_age_days=14)
+    sql, params = cur.executed[0]
+    assert "DISTINCT ON (ticker, category)" in sql
+    assert params == (14,)

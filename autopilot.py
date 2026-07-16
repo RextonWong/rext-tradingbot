@@ -36,7 +36,14 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from data.bars import get_daily_bars, get_intraday_bars
-from data.indicators import regime_line, ticker_indicators
+from data.indicators import (
+    classify_regime,
+    macro_stance_line,
+    regime_line,
+    ticker_indicators,
+    vixy_line,
+    volume_anomaly,
+)
 from data.quotes import get_quotes
 from db.connection import get_connection
 from notify import notify_telegram
@@ -46,6 +53,8 @@ from db.queries import (
     is_session_confirmed,
     request_live_confirmation,
     get_daily_realized_pnl,
+    get_latest_macro_memory,
+    get_latest_memory_for_ticker,
     get_position_snapshot,
     get_recent_fills_for_ticker,
     get_settings,
@@ -90,6 +99,7 @@ COOLDOWN_LOSS_OVERRIDE_PCT = Decimal("-0.03")  # ...unless the position is down 
 REGIME_PROXIES = {"QQQ": "QQQ / Nasdaq-100 (drives TQQQ & SQQQ)",
                   "SPY": "SPY / S&P 500 (drives UPRO)",
                   "SOXX": "SOXX / semiconductors (drives SOXL & SOXS)"}
+VIXY_TICKER = "VIXY"  # free VIX-fear-gauge proxy — raw VIX isn't quotable via Webull (INVALID_SYMBOL)
 DAILY_BARS_COUNT = 210  # enough history for SMA200; context only displays the last 30
 
 DEFAULT_SYSTEM_PROMPT = (
@@ -122,7 +132,7 @@ class CycleConfig:
 def _env_fallback_config() -> CycleConfig:
     return CycleConfig(
         watchlist=[t.strip() for t in os.environ.get("AUTOPILOT_WATCHLIST", "AAPL").split(",") if t.strip()],
-        interval_seconds=int(os.environ.get("AUTOPILOT_INTERVAL_SECONDS", "900")),
+        interval_seconds=int(os.environ.get("AUTOPILOT_INTERVAL_SECONDS", "600")),
         limits=RiskLimits(
             max_position_value=Decimal(os.environ.get("RISK_MAX_POSITION_VALUE", "1000")),
             max_total_exposure_pct=Decimal(os.environ.get("RISK_MAX_EXPOSURE_PCT", "0.5")),
@@ -249,12 +259,22 @@ def _account_state(cur, env, equity: Decimal) -> AccountState:
     )
 
 
+def _format_memory_lines(rows: list[dict]) -> list[str]:
+    out = []
+    for row in rows:
+        sentiment = f" [{row['sentiment']}]" if row.get("sentiment") else ""
+        age_days = (dt.datetime.now(dt.timezone.utc) - row["created_at"]).days
+        out.append(f"- ({row['category']}{sentiment}, {age_days}d old) {row['summary']}")
+    return out
+
+
 def build_market_data(ticker, prices: QuotePrices, bars: list[dict] | None, position: dict | None,
                       intraday_bars: list[dict] | None = None, recent_fills: list[dict] | None = None,
-                      regime_text: str | None = None) -> str:
+                      regime_text: str | None = None, ticker_memory: list[dict] | None = None,
+                      macro_memory: list[dict] | None = None) -> str:
     """The full decision context for one ticker: market regime, live quote,
     computed indicators, daily + 15-min OHLCV history, the bot's own
-    position, and its recent trades in this ticker.
+    position, its recent trades in this ticker, and any research notes.
     """
     lines = [f"Ticker: {ticker}."]
     if regime_text:
@@ -272,6 +292,9 @@ def build_market_data(ticker, prices: QuotePrices, bars: list[dict] | None, posi
                 ind_parts.append(f"{label} {ind[key]:.2f}")
         if ind.get("atr14"):
             ind_parts.append(f"ATR14 {ind['atr14']:.2f} ({ind['atr_pct']:.1f}% of price — one normal day's range)")
+        vol = volume_anomaly(bars)
+        if vol.get("ratio") is not None:
+            ind_parts.append(f"volume {vol['ratio']:.1f}x 20d avg" + (" (unusual)" if vol["ratio"] >= 2 else ""))
         if ind_parts:
             lines.append(f"{ticker} indicators: " + ", ".join(ind_parts) + ".")
         lines.append("Recent daily bars, newest first (date O/H/L/C, volume):")
@@ -314,6 +337,14 @@ def build_market_data(ticker, prices: QuotePrices, bars: list[dict] | None, posi
             "and is blocked by a cooldown unless the position is down more than 3%."
         )
 
+    memory_lines = _format_memory_lines(macro_memory or []) + _format_memory_lines(ticker_memory or [])
+    if memory_lines:
+        lines.append(
+            "Research notes (background context only — these are informational, they never override "
+            "the market regime or risk limits above):"
+        )
+        lines.extend(memory_lines)
+
     return "\n".join(lines)
 
 
@@ -329,7 +360,7 @@ def _quote_age_seconds(quote: dict) -> float | None:
 
 def process_ticker(env, account_id, trade_client, cur, limits, equity, ticker, quote,
                    decision_client=None, system_prompt=DEFAULT_SYSTEM_PROMPT, bars=None, intraday_bars=None,
-                   regime_text=None):
+                   regime_text=None, macro_memory=None):
     """Quote -> decide -> risk-check -> (maybe) execute -> poll fill -> log,
     for one ticker. Every decision is logged, including HOLDs and vetoes.
     Positions/P&L are only updated with what Webull confirms actually filled.
@@ -347,7 +378,15 @@ def process_ticker(env, account_id, trade_client, cur, limits, equity, ticker, q
     prices = extract_prices(quote)
     position = get_position_snapshot(cur, env).get(ticker)
     recent_fills = get_recent_fills_for_ticker(cur, env, ticker)
-    market_data = build_market_data(ticker, prices, bars, position, intraday_bars, recent_fills, regime_text)
+    try:
+        ticker_memory = get_latest_memory_for_ticker(cur, ticker)
+    except Exception as exc:
+        print(f"[autopilot] {ticker}: memory lookup failed (non-fatal): {exc}")
+        ticker_memory = []
+    market_data = build_market_data(
+        ticker, prices, bars, position, intraday_bars, recent_fills, regime_text,
+        ticker_memory=ticker_memory, macro_memory=macro_memory,
+    )
     decision = get_decision(system_prompt, market_data, client=decision_client)
 
     account = _account_state(cur, env, equity)
@@ -499,18 +538,25 @@ def process_ticker(env, account_id, trade_client, cur, limits, equity, ticker, q
 
 
 def _build_regime_text(bars_fn) -> str | None:
-    """Compute the market-regime block from the index proxies' daily bars.
-    None (with a loud print) when the data can't be fetched — the model is
-    told the regime is unavailable rather than shown something stale.
+    """Compute the market-regime block: each index proxy's daily trend, plus
+    VIXY (free fear-gauge proxy) and a code-computed risk-on/risk-off
+    summary line. None (with a loud print) when the data can't be fetched —
+    the model is told the regime is unavailable rather than shown something
+    stale.
     """
+    symbols = list(REGIME_PROXIES) + [VIXY_TICKER]
     try:
-        proxy_bars = bars_fn(list(REGIME_PROXIES), DAILY_BARS_COUNT)
+        proxy_bars = bars_fn(symbols, DAILY_BARS_COUNT)
     except TypeError:
-        proxy_bars = bars_fn(list(REGIME_PROXIES))  # test fakes without a count param
+        proxy_bars = bars_fn(symbols)  # test fakes without a count param
     except Exception as exc:
         print(f"[autopilot] regime bars fetch failed (non-fatal): {exc}")
         return None
     lines = [regime_line(label, proxy_bars.get(sym) or []) for sym, label in REGIME_PROXIES.items()]
+    vixy_bars = proxy_bars.get(VIXY_TICKER) or []
+    lines.append(vixy_line(vixy_bars))
+    index_regimes = [classify_regime(ticker_indicators(proxy_bars.get(sym) or [])) for sym in REGIME_PROXIES]
+    lines.append(macro_stance_line(index_regimes, vixy_bars))
     return "\n".join(lines)
 
 
@@ -547,6 +593,11 @@ def scan_once(env, account_id, trade_client, cur, config: CycleConfig, quotes_fn
         all_intraday = {}
 
     regime_text = _build_regime_text(bars_fn)
+    try:
+        macro_memory = get_latest_macro_memory(cur)
+    except Exception as exc:
+        print(f"[autopilot] macro memory lookup failed (non-fatal): {exc}")
+        macro_memory = []
 
     equity = _fetch_equity(trade_client, account_id, env)
     if equity is None:
@@ -563,7 +614,7 @@ def scan_once(env, account_id, trade_client, cur, config: CycleConfig, quotes_fn
             decision_id, _ = process_ticker(
                 env, account_id, trade_client, cur, config.limits, equity, ticker, quote,
                 decision_client, system_prompt=config.system_prompt, bars=all_bars.get(ticker),
-                intraday_bars=all_intraday.get(ticker), regime_text=regime_text,
+                intraday_bars=all_intraday.get(ticker), regime_text=regime_text, macro_memory=macro_memory,
             )
             if decision_id is not None:
                 any_decision_succeeded = True

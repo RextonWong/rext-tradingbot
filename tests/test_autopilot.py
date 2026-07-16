@@ -1,3 +1,4 @@
+import datetime as dt
 import json
 from decimal import Decimal
 from types import SimpleNamespace
@@ -177,7 +178,7 @@ def test_account_state_sums_positions_from_snapshot():
 
 def test_process_ticker_logs_hold_without_placing_order():
     cur = _FakeCursor(
-        fetchall_results=[[], [], []],  # position ctx, recent fills, risk-state snapshot
+        fetchall_results=[[], [], [], []],  # position ctx, recent fills, ticker memory, risk-state snapshot
         fetchone_results=[{"total": Decimal("0")}, {"id": 1}],  # daily pnl, insert_decision
     )
     trade_client = _FakeTradeClient()
@@ -197,7 +198,7 @@ def test_process_ticker_logs_hold_without_placing_order():
 
 def test_process_ticker_vetoes_without_placing_order():
     cur = _FakeCursor(
-        fetchall_results=[[{"ticker": "AAPL", "quantity": Decimal("100"), "avg_cost": Decimal("10")}], [],
+        fetchall_results=[[{"ticker": "AAPL", "quantity": Decimal("100"), "avg_cost": Decimal("10")}], [], [],
                           [{"ticker": "AAPL", "quantity": Decimal("100"), "avg_cost": Decimal("10")}]],
         fetchone_results=[{"total": Decimal("0")}, {"id": 2}],
     )
@@ -219,7 +220,7 @@ def test_process_ticker_vetoes_without_placing_order():
 
 def test_process_ticker_executes_and_updates_position_on_approved_buy():
     cur = _FakeCursor(
-        fetchall_results=[[], [], []],  # no positions; no recent fills
+        fetchall_results=[[], [], [], []],  # no positions; no recent fills; no ticker memory
         fetchone_results=[
             {"total": Decimal("0")},  # daily pnl
             {"id": 3},  # insert_decision
@@ -250,7 +251,7 @@ def test_process_ticker_floors_resized_fractional_shares_to_whole_number():
     # $1000 position cap / $30 price = 33.33... shares if sent raw — Webull
     # rejects fractional equity orders, so this must submit exactly 33.
     cur = _FakeCursor(
-        fetchall_results=[[], [], []],
+        fetchall_results=[[], [], [], []],
         fetchone_results=[{"total": Decimal("0")}, {"id": 10}, None, {"id": 100}],
     )
     trade_client = _FakeTradeClient()
@@ -275,7 +276,7 @@ def test_process_ticker_places_fractional_market_order_below_one_share():
         max_position_value=Decimal("50"), max_total_exposure_pct=Decimal("0.5"), max_daily_loss=Decimal("300")
     )
     cur = _FakeCursor(
-        fetchall_results=[[], [], []],
+        fetchall_results=[[], [], [], []],
         fetchone_results=[{"total": Decimal("0")}, {"id": 11}, None, {"id": 101}],
     )
     trade_client = _FakeTradeClient()
@@ -302,7 +303,7 @@ def test_process_ticker_fractional_quantity_capped_at_4_decimals():
         max_position_value=Decimal("100"), max_total_exposure_pct=Decimal("0.5"), max_daily_loss=Decimal("300")
     )
     cur = _FakeCursor(
-        fetchall_results=[[], [], []],
+        fetchall_results=[[], [], [], []],
         fetchone_results=[{"total": Decimal("0")}, {"id": 12}, None, {"id": 102}],
     )
     trade_client = _FakeTradeClient()
@@ -328,7 +329,7 @@ def test_process_ticker_skips_fractional_order_under_five_dollars():
         max_position_value=Decimal("3"), max_total_exposure_pct=Decimal("0.5"), max_daily_loss=Decimal("300")
     )
     cur = _FakeCursor(
-        fetchall_results=[[], [], []],
+        fetchall_results=[[], [], [], []],
         fetchone_results=[{"total": Decimal("0")}, {"id": 13}],
     )
     trade_client = _FakeTradeClient()
@@ -370,9 +371,81 @@ def test_build_market_data_no_bars_no_position():
     assert "hold no position" in text
 
 
+def test_build_market_data_flags_volume_spike():
+    from autopilot import QuotePrices, build_market_data
+
+    prices = QuotePrices(Decimal("100"), Decimal("100.1"), Decimal("100.05"))
+    bars = [{"time": "2026-07-16T04:00:00.000+0000", "open": "100", "high": "101", "low": "99",
+              "close": "100", "volume": "5000"}]
+    bars += [{"time": f"2026-07-{15 - i:02d}T04:00:00.000+0000", "open": "100", "high": "101",
+               "low": "99", "close": "100", "volume": "1000"} for i in range(20)]
+
+    text = build_market_data("AAPL", prices, bars, None)
+    assert "volume 5.0x 20d avg (unusual)" in text
+
+
+def test_build_market_data_includes_research_notes_advisory_language():
+    from autopilot import QuotePrices, build_market_data
+
+    now = dt.datetime.now(dt.timezone.utc)
+    ticker_memory = [{"category": "news", "summary": "Beat earnings estimates.", "sentiment": "bullish", "created_at": now}]
+    macro_memory = [{"category": "macro", "summary": "Fed signals rate cuts.", "sentiment": "bullish", "created_at": now}]
+
+    text = build_market_data(
+        "AAPL", QuotePrices(None, None, Decimal("150")), None, None,
+        ticker_memory=ticker_memory, macro_memory=macro_memory,
+    )
+
+    assert "Beat earnings estimates." in text
+    assert "Fed signals rate cuts." in text
+    assert "never override" in text  # advisory framing, not a hard rule
+
+
+def test_build_market_data_no_memory_section_when_none_available():
+    from autopilot import QuotePrices, build_market_data
+
+    text = build_market_data("AAPL", QuotePrices(None, None, Decimal("150")), None, None)
+    assert "Research notes" not in text
+
+
+def test_process_ticker_passes_memory_through_to_decision_context():
+    ticker_memory_row = {
+        "category": "news", "summary": "Beat earnings estimates.", "sentiment": "bullish",
+        "created_at": dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=1),
+    }
+    macro_memory_row = {
+        "category": "macro", "summary": "Fed signals rate cuts.", "sentiment": "bullish",
+        "created_at": dt.datetime.now(dt.timezone.utc) - dt.timedelta(days=2),
+    }
+    cur = _FakeCursor(
+        fetchall_results=[[], [], [ticker_memory_row], []],
+        fetchone_results=[{"total": Decimal("0")}, {"id": 40}],
+    )
+    trade_client = _FakeTradeClient()
+    captured = {}
+
+    class _CapturingGemini:
+        def __init__(self):
+            self.models = SimpleNamespace(generate_content=self._generate)
+
+        def _generate(self, model, contents, config):
+            captured["contents"] = contents
+            return SimpleNamespace(text=json.dumps(
+                {"action": "HOLD", "ticker": "AAPL", "size": 0, "confidence": 0.6, "reasoning": "wait", "risk_flags": []}
+            ))
+
+    process_ticker(
+        "test", "acct-1", trade_client, cur, _limits(), Decimal("10000"), "AAPL", {"close": "150"},
+        decision_client=_CapturingGemini(), macro_memory=[macro_memory_row],
+    )
+
+    assert "Beat earnings estimates." in captured["contents"]
+    assert "Fed signals rate cuts." in captured["contents"]
+
+
 def test_process_ticker_skips_sell_when_nothing_held():
     cur = _FakeCursor(
-        fetchall_results=[[], [], []],
+        fetchall_results=[[], [], [], []],
         fetchone_results=[{"total": Decimal("0")}, {"id": 20}],
     )
     trade_client = _FakeTradeClient()
@@ -393,7 +466,7 @@ def test_process_ticker_skips_sell_when_nothing_held():
 def test_process_ticker_clamps_sell_to_held_quantity():
     held = [{"ticker": "AAPL", "quantity": Decimal("3"), "avg_cost": Decimal("90")}]
     cur = _FakeCursor(
-        fetchall_results=[held, [], held],
+        fetchall_results=[held, [], [], held],
         fetchone_results=[
             {"total": Decimal("0")},  # daily pnl
             {"id": 21},               # insert_decision
@@ -445,7 +518,7 @@ def test_process_ticker_blocks_rebuy_within_cooldown():
     recent_sell = [{"side": "SELL", "quantity": Decimal("1"), "price": Decimal("100"),
                     "realized_pnl": Decimal("-1"), "filled_at": _dt_ago(45)}]
     cur = _FakeCursor(
-        fetchall_results=[[], recent_sell, []],
+        fetchall_results=[[], recent_sell, [], []],
         fetchone_results=[{"total": Decimal("0")}, {"id": 30}],
     )
     trade_client = _FakeTradeClient()
@@ -470,7 +543,7 @@ def test_process_ticker_blocks_scalp_sell_but_allows_cutting_losers():
 
     # Case 1: tiny move (+0.2%) 20 minutes after buying -> scalp blocked
     cur = _FakeCursor(
-        fetchall_results=[held, recent_buy, held],
+        fetchall_results=[held, recent_buy, [], held],
         fetchone_results=[{"total": Decimal("0")}, {"id": 31}],
     )
     trade_client = _FakeTradeClient()
@@ -486,7 +559,7 @@ def test_process_ticker_blocks_scalp_sell_but_allows_cutting_losers():
 
     # Case 2: down 5% 20 minutes after buying -> cutting the loser is allowed
     cur = _FakeCursor(
-        fetchall_results=[held, recent_buy, held],
+        fetchall_results=[held, recent_buy, [], held],
         fetchone_results=[
             {"total": Decimal("0")}, {"id": 32},
             {"quantity": Decimal("1"), "avg_cost": Decimal("41.00")},  # apply_fill SELECT
@@ -503,7 +576,7 @@ def test_process_ticker_blocks_scalp_sell_but_allows_cutting_losers():
 
 def test_process_ticker_blocks_buy_on_wide_spread():
     cur = _FakeCursor(
-        fetchall_results=[[], [], []],
+        fetchall_results=[[], [], [], []],
         fetchone_results=[{"total": Decimal("0")}, {"id": 33}],
     )
     trade_client = _FakeTradeClient()
@@ -577,7 +650,9 @@ def test_scan_once_keeps_error_banner_when_one_ticker_errors_and_another_succeed
     from autopilot import CycleConfig, scan_once
 
     cur = _FakeCursor(
-        fetchall_results=[[], [], []],  # only the healthy ticker reaches process_ticker's queries
+        # 1 for scan_once's own macro-memory lookup, then position/recent-fills/
+        # ticker-memory/account-snapshot for the healthy ticker
+        fetchall_results=[[], [], [], [], []],
         fetchone_results=[{"total": Decimal("0")}, {"id": 1}],
     )
     trade_client = _FakeTradeClient()
@@ -665,3 +740,44 @@ def test_notify_windows_never_raises_on_subprocess_failure(monkeypatch):
 
     monkeypatch.setattr("autopilot.subprocess.Popen", _boom)
     _notify_windows("t", "m")  # must swallow the error, not propagate
+
+
+def _synthetic_daily_bars(start_close=100, n=60, volume="1000"):
+    bars = [
+        {"time": f"2026-05-{(i % 28) + 1:02d}T04:00:00.000+0000", "open": str(start_close + i),
+         "high": str(start_close + i), "low": str(start_close + i), "close": str(start_close + i), "volume": volume}
+        for i in range(n)
+    ]
+    return bars[::-1]  # newest first
+
+
+def test_build_regime_text_includes_vixy_and_macro_stance():
+    from autopilot import REGIME_PROXIES, VIXY_TICKER, _build_regime_text
+
+    def fake_bars_fn(symbols, count=None):
+        result = {}
+        for sym in symbols:
+            if sym == VIXY_TICKER:
+                result[sym] = [
+                    {"time": "2026-07-16T04:00:00.000+0000", "open": "14", "high": "14", "low": "14",
+                     "close": "14", "volume": "100"}
+                    for _ in range(6)
+                ]
+            else:
+                result[sym] = _synthetic_daily_bars()
+        return result
+
+    text = _build_regime_text(fake_bars_fn)
+    assert "VIXY (VIX fear-gauge proxy)" in text
+    assert "Macro stance:" in text
+    for label in REGIME_PROXIES.values():
+        assert label.split(" /")[0] in text
+
+
+def test_build_regime_text_returns_none_when_bars_fetch_fails():
+    from autopilot import _build_regime_text
+
+    def broken_bars_fn(symbols, count=None):
+        raise RuntimeError("Webull unreachable")
+
+    assert _build_regime_text(broken_bars_fn) is None

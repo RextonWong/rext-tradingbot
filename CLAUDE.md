@@ -217,6 +217,39 @@ $30 daily-loss halt if it starts triggering most sessions — that would
 mean the position cap increase made it too easy to hit before the code
 guards even get a chance to work.
 
+## Research memory + macro context (2026-07-16, Phase 1)
+Following an advisor conversation about giving the bot access to news/
+fundamentals/money-flow/macro context, Phase 1 of a 3-phase plan was built
+(Phase 2/3 — a scheduled cloud agent doing genuine open-web research and
+writing it back via a git-committed JSON file — are not yet built):
+- **`market_memory` table** (`db/schema.sql`): additive-only research notes
+  (`ticker` NULL = macro/global, else per-symbol; `category` = research/
+  news/fundamentals/macro/catalyst; `summary`/`detail`/`sentiment`/
+  `sources`). Queried via `db/queries.py`'s `get_latest_memory_for_ticker`/
+  `get_latest_macro_memory`/`get_all_latest_memory` (newest row per
+  ticker+category, capped at `max_age_days=14` — stale research isn't shown
+  at all rather than shown labeled-stale). **Memory is color, not law**: it
+  is appended to the decision context as a labeled "Research notes...never
+  override the market regime or risk limits above" block
+  (`autopilot.build_market_data`) — the regime filter and risk layer bind
+  regardless of what memory says. Nothing populates this table yet (Phase 2
+  is the writer); the dashboard has a read-only "Market memory" section.
+- **Volume anomaly** (`data.indicators.volume_anomaly`): today's volume vs
+  the prior 20-day average (today excluded from its own baseline), shown in
+  each ticker's indicator line when the ratio is computable.
+- **VIXY fear-gauge + macro stance** (`data.indicators.vixy_line`,
+  `macro_stance_line`): VIX itself isn't quotable via Webull
+  (`INVALID_SYMBOL`), but VIXY (a VIX ETF) is — confirmed live. Unlike the
+  equity index proxies, VIXY decays over time (contango roll cost) so only
+  its short-term (5-day) trend is used, never its SMA level. A deterministic
+  RISK-ON/RISK-OFF/MIXED line combines the three index proxies' regimes with
+  VIXY's trend and is appended to the MARKET REGIME block — advisory
+  context only, same as ticker memory; it does not gate trades itself.
+- **Cadence**: `scan_interval_seconds` default changed 900 -> 600 (10 min),
+  per the advisor-notes instruction to decide roughly every 10 minutes while
+  reserving heavier research for a much slower cadence (weekly, in Phase 2).
+  Applied to both the schema default and the live `bot_settings` row.
+
 ## Current phase
 Live (production, region "my") trading API confirmed working 2026-07-05 via
 a read-only probe: token flow OK (first token takes ~2 min to activate,

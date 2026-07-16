@@ -68,7 +68,7 @@ CREATE TABLE IF NOT EXISTS positions (
 CREATE TABLE IF NOT EXISTS bot_settings (
     id                      SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
     watchlist               TEXT NOT NULL DEFAULT 'AAPL',
-    scan_interval_seconds   INT NOT NULL DEFAULT 900 CHECK (scan_interval_seconds >= 60),
+    scan_interval_seconds   INT NOT NULL DEFAULT 600 CHECK (scan_interval_seconds >= 60),
     max_position_value      NUMERIC NOT NULL DEFAULT 1000 CHECK (max_position_value > 0),
     max_exposure_pct        NUMERIC NOT NULL DEFAULT 0.5 CHECK (max_exposure_pct > 0 AND max_exposure_pct <= 1),
     max_daily_loss          NUMERIC NOT NULL DEFAULT 300 CHECK (max_daily_loss > 0),
@@ -117,3 +117,25 @@ CREATE TABLE IF NOT EXISTS equity_snapshots (
 );
 
 CREATE INDEX IF NOT EXISTS idx_equity_snapshots_env_created_at ON equity_snapshots (env, created_at);
+
+-- Research notes for the decision engine to read as additional context —
+-- never a source of hard rules. The regime filter and risk layer still
+-- bind regardless of what memory says; this is color, not law. ticker=NULL
+-- means macro/global (not about one instrument). Populated two ways: the
+-- weekly research pull (research/pull_memory.py, category='research') and
+-- future ad-hoc notes. One logical "latest" row is kept per (ticker,
+-- category) by upsert — older versions aren't discarded, see history table
+-- pattern isn't needed here since git history + created_at already track
+-- provenance of the source JSON.
+CREATE TABLE IF NOT EXISTS market_memory (
+    id          BIGSERIAL PRIMARY KEY,
+    ticker      TEXT,                        -- NULL = macro/global note
+    category    TEXT NOT NULL,                -- 'research' | 'news' | 'fundamentals' | 'macro' | 'catalyst'
+    summary     TEXT NOT NULL,                -- one or two sentences, what actually goes in the AI's context
+    detail      TEXT,                         -- longer form, shown in the dashboard only
+    sentiment   TEXT CHECK (sentiment IN ('bullish', 'bearish', 'neutral', 'mixed')),
+    sources     JSONB NOT NULL DEFAULT '[]',  -- [{"title":..., "url":...}, ...]
+    created_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+CREATE INDEX IF NOT EXISTS idx_market_memory_ticker_created_at ON market_memory (ticker, created_at);

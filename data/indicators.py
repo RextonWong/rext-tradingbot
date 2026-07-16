@@ -49,6 +49,24 @@ def ticker_indicators(bars: list[dict]) -> dict:
     }
 
 
+def volume_anomaly(bars: list[dict], n: int = 20) -> dict:
+    """Today's volume vs the n-day average of the PRIOR days (today excluded
+    from its own baseline, or the ratio would be biased toward 1.0). Needs
+    n+1 bars of history; returns all-None fields otherwise.
+    """
+    ordered = list(reversed(bars))  # oldest-first
+    volumes = [float(b["volume"]) for b in ordered if b.get("volume") not in (None, "")]
+    if len(volumes) < n + 1:
+        return {"volume": volumes[-1] if volumes else None, "avg_volume": None, "ratio": None}
+    today = volumes[-1]
+    baseline = sum(volumes[-(n + 1):-1]) / n
+    return {
+        "volume": today,
+        "avg_volume": baseline,
+        "ratio": (today / baseline) if baseline else None,
+    }
+
+
 def classify_regime(ind: dict) -> str:
     """UPTREND / DOWNTREND / MIXED from close vs SMA50 vs SMA200. Falls back
     to SMA20/SMA50 when 200 days of history aren't available.
@@ -67,6 +85,66 @@ def classify_regime(ind: dict) -> str:
         if close < s20 < s50:
             return "DOWNTREND"
     return "MIXED"
+
+
+def vixy_mood(bars: list[dict]) -> tuple[str | None, float | None]:
+    """5-day % return on VIXY (a VIX ETF, used as a free fear-gauge proxy —
+    VIX itself isn't quotable via Webull) and a short mood label. VIXY
+    decays over time from contango roll cost, so unlike the equity index
+    proxies its long-run SMA level isn't meaningful — only the short-term
+    trend is used. Returns (None, None) when there's not enough history.
+    """
+    closes = _closes_oldest_first(bars)
+    if len(closes) < 6:
+        return None, None
+    ret5 = ((closes[-1] / closes[-6]) - 1) * 100
+    if ret5 > 5:
+        mood = "fear rising sharply"
+    elif ret5 > 1.5:
+        mood = "fear ticking up"
+    elif ret5 < -5:
+        mood = "fear falling sharply"
+    elif ret5 < -1.5:
+        mood = "fear easing"
+    else:
+        mood = "fear roughly flat"
+    return mood, ret5
+
+
+def vixy_line(bars: list[dict]) -> str:
+    """One human-readable line summarizing VIXY's short-term trend."""
+    if not bars:
+        return "VIXY (VIX fear-gauge proxy): no data."
+    ind = ticker_indicators(bars)
+    if ind["close"] is None:
+        return "VIXY (VIX fear-gauge proxy): no data."
+    mood, ret5 = vixy_mood(bars)
+    parts = [f"VIXY (VIX fear-gauge proxy): close {ind['close']:.2f}"]
+    if ret5 is not None:
+        parts.append(f"{ret5:+.1f}% 5d")
+    if mood:
+        parts.append(mood)
+    return ", ".join(parts) + "."
+
+
+def macro_stance_line(index_regimes: list[str], vixy_bars: list[dict]) -> str:
+    """One risk-on/risk-off summary combining the equity-index regimes with
+    VIXY's short-term trend. Advisory context only, like everything else in
+    this module's text output — the per-ticker regime filter is still what
+    actually gates trades, this line never overrides it.
+    """
+    up = index_regimes.count("UPTREND")
+    down = index_regimes.count("DOWNTREND")
+    _, ret5 = vixy_mood(vixy_bars)
+    fear_rising = ret5 is not None and ret5 > 1.5
+
+    if up >= 2 and not fear_rising:
+        stance = "RISK-ON (broad uptrend, fear gauge not flagging stress)"
+    elif down >= 2 or (up == 0 and fear_rising):
+        stance = "RISK-OFF (broad downtrend and/or rising fear gauge)"
+    else:
+        stance = "MIXED (no clear broad trend)"
+    return f"Macro stance: {stance}."
 
 
 def regime_line(label: str, bars: list[dict]) -> str:

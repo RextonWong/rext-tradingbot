@@ -30,6 +30,7 @@ load_dotenv()
 from db.connection import get_connection
 from db.queries import (
     confirm_live_session,
+    get_all_latest_memory,
     get_autopilot_status,
     get_cash_flow_history,
     get_day_equity_baseline,
@@ -118,6 +119,7 @@ def load_data(env):
             "equity_history": get_equity_history(cur, env, 7),
             "day_baseline": get_day_equity_baseline(cur, env),
             "latest_snapshot": get_latest_equity_snapshot(cur, env),
+            "memory": get_all_latest_memory(cur),
         }
 
 
@@ -342,7 +344,7 @@ except Exception as exc:  # noqa: BLE001 — dashboard should degrade, not crash
 if db_error:
     st.warning(f"Database not reachable ({env}): {db_error}\n\nShowing an empty dashboard until Postgres is up.")
     data = {"positions": [], "decisions": [], "realized_pnl": 0, "cash_flow": [],
-            "equity_history": [], "day_baseline": None, "latest_snapshot": None}
+            "equity_history": [], "day_baseline": None, "latest_snapshot": None, "memory": []}
 
 positions = data["positions"]
 decisions = data["decisions"]
@@ -451,6 +453,30 @@ if decisions:
     st.dataframe(ddf.style.apply(_status_color, axis=1), use_container_width=True, hide_index=True)
 else:
     st.info(f"No decisions logged yet ({env}).")
+
+# --- Market memory -------------------------------------------------------------
+st.subheader("Market memory")
+st.caption(
+    "Research notes shown to the decision engine as background context — never a source of hard "
+    "rules. The regime filter and risk layer bind regardless of what memory says."
+)
+memory_rows = data.get("memory") or []
+if memory_rows:
+    SENTIMENT_ICON = {"bullish": "🟢", "bearish": "🔴", "neutral": "⚪", "mixed": "🟡"}
+    for row in memory_rows:
+        icon = SENTIMENT_ICON.get(row.get("sentiment"), "")
+        label = row["ticker"] or "Macro / global"
+        with st.expander(f"{icon} {label} — {row['category']} ({row['created_at']:%Y-%m-%d})"):
+            st.write(row["summary"])
+            if row.get("detail"):
+                st.caption(row["detail"])
+            sources = row.get("sources") or []
+            if sources:
+                st.write("Sources: " + ", ".join(
+                    f"[{s.get('title') or s.get('url')}]({s['url']})" for s in sources if s.get("url")
+                ))
+else:
+    st.info("No research notes yet.")
 
 # --- Chat -------------------------------------------------------------------
 st.divider()
