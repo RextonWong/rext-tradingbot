@@ -18,17 +18,22 @@ from dotenv import load_dotenv
 load_dotenv()
 
 from db.connection import get_connection
-from db.queries import latest_memory_summary, upsert_market_memory
+from db.queries import memory_note_exists, upsert_market_memory
 
 MEMORY_PATH = os.path.join(PROJECT_ROOT, "research", "market_memory.json")
 _VALID_SENTIMENTS = (None, "bullish", "bearish", "neutral", "mixed")
 
 
 def ingest_notes(cur, notes: list[dict]) -> int:
-    """Upsert each note, skipping ones identical to the latest stored
-    summary for that (ticker, category) — otherwise every autopilot restart
-    within the same research week would re-insert the same row. Malformed
-    notes are skipped individually so one bad entry doesn't drop the rest.
+    """Upsert each note, skipping ones whose exact (ticker, category,
+    summary) already exists — otherwise every autopilot restart within the
+    same research week would re-insert the same rows. Checked per-note by
+    exact content, not "matches the newest row for this ticker+category":
+    a single research pass routinely writes several distinct notes under
+    the same category (e.g. multiple 'macro' notes), so comparing against
+    just the newest one would make the others look changed every time.
+    Malformed notes are skipped individually so one bad entry doesn't drop
+    the rest.
     """
     inserted = 0
     for note in notes:
@@ -47,8 +52,8 @@ def ingest_notes(cur, notes: list[dict]) -> int:
             print(f"[pull_memory] unknown sentiment {sentiment!r} on {ticker}/{category} — storing as null")
             sentiment = None
 
-        if latest_memory_summary(cur, ticker, category) == summary:
-            continue  # unchanged since last ingest
+        if memory_note_exists(cur, ticker, category, summary):
+            continue  # this exact note was already ingested
 
         try:
             upsert_market_memory(

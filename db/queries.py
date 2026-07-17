@@ -354,53 +354,62 @@ def upsert_market_memory(cur, *, ticker, category, summary, detail=None, sentime
 
 
 def get_latest_memory_for_ticker(cur, ticker, max_age_days=14):
-    """Newest note per category for one ticker, within max_age_days. Old
+    """All notes for one ticker within max_age_days, newest first. Not
+    collapsed to one-per-category — a single research pass routinely
+    produces several distinct notes under the same category (e.g. multiple
+    'macro' notes on different topics), and each is independent
+    information, not a sequential update superseding the others. Old
     memory isn't shown to the decision engine at all — stale research is
     worse than no research.
     """
     cur.execute(
-        "SELECT DISTINCT ON (category) category, summary, sentiment, created_at "
+        "SELECT category, summary, sentiment, created_at "
         "FROM market_memory WHERE ticker = %s AND created_at > now() - make_interval(days => %s) "
-        "ORDER BY category, created_at DESC",
+        "ORDER BY created_at DESC",
         (ticker, max_age_days),
     )
     return cur.fetchall()
 
 
 def get_latest_macro_memory(cur, max_age_days=14):
-    """Newest global/macro notes (ticker IS NULL), one per category."""
+    """All global/macro notes (ticker IS NULL) within max_age_days, newest
+    first — see get_latest_memory_for_ticker for why these aren't collapsed
+    to one-per-category.
+    """
     cur.execute(
-        "SELECT DISTINCT ON (category) category, summary, sentiment, created_at "
+        "SELECT category, summary, sentiment, created_at "
         "FROM market_memory WHERE ticker IS NULL AND created_at > now() - make_interval(days => %s) "
-        "ORDER BY category, created_at DESC",
+        "ORDER BY created_at DESC",
         (max_age_days,),
     )
     return cur.fetchall()
 
 
-def latest_memory_summary(cur, ticker, category):
-    """The most recent summary text for (ticker, category), any age — used
-    only to dedupe re-ingesting the same weekly research JSON on every
-    autopilot restart (get_latest_memory_for_ticker/get_latest_macro_memory
-    are for decision-context display and cap by max_age_days instead).
+def memory_note_exists(cur, ticker, category, summary):
+    """Whether this exact (ticker, category, summary) triple has already
+    been stored, any age — used only to dedupe re-ingesting the same
+    weekly research JSON on every autopilot restart. Checking exact content
+    (rather than "matches the single newest row for this ticker+category")
+    matters because a research pass routinely writes several distinct notes
+    under the same category — comparing against just the newest one would
+    make the others look "changed" every time and reinsert them forever.
     """
     cur.execute(
-        "SELECT summary FROM market_memory WHERE ticker IS NOT DISTINCT FROM %s AND category = %s "
-        "ORDER BY created_at DESC LIMIT 1",
-        (ticker, category),
+        "SELECT 1 FROM market_memory WHERE ticker IS NOT DISTINCT FROM %s AND category = %s AND summary = %s LIMIT 1",
+        (ticker, category, summary),
     )
-    row = cur.fetchone()
-    return row["summary"] if row else None
+    return cur.fetchone() is not None
 
 
 def get_all_latest_memory(cur, max_age_days=14):
-    """Every ticker's + macro's latest notes in one query, for the
-    dashboard's Market Memory section.
+    """Every note within max_age_days, for the dashboard's Market Memory
+    section — see get_latest_memory_for_ticker for why these aren't
+    collapsed to one-per-(ticker,category).
     """
     cur.execute(
-        "SELECT DISTINCT ON (ticker, category) ticker, category, summary, detail, sentiment, sources, created_at "
+        "SELECT ticker, category, summary, detail, sentiment, sources, created_at "
         "FROM market_memory WHERE created_at > now() - make_interval(days => %s) "
-        "ORDER BY ticker, category, created_at DESC",
+        "ORDER BY ticker NULLS FIRST, created_at DESC",
         (max_age_days,),
     )
     return cur.fetchall()

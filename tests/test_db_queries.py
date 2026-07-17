@@ -209,7 +209,7 @@ def test_get_latest_memory_for_ticker_scopes_to_ticker_and_recency():
     rows = get_latest_memory_for_ticker(cur, "TQQQ", max_age_days=14)
     assert len(rows) == 1
     sql, params = cur.executed[0]
-    assert "DISTINCT ON (category)" in sql
+    assert "DISTINCT ON" not in sql  # multiple distinct notes can share a category — don't collapse them
     assert "ticker = %s" in sql
     assert params == ("TQQQ", 14)
 
@@ -220,28 +220,39 @@ def test_get_latest_macro_memory_filters_null_ticker():
     cur = _FakeCursor(fetchall_results=[[]])
     get_latest_macro_memory(cur, max_age_days=14)
     sql, params = cur.executed[0]
+    assert "DISTINCT ON" not in sql
     assert "ticker IS NULL" in sql
     assert params == (14,)
 
 
-def test_get_all_latest_memory_groups_by_ticker_and_category():
+def test_get_all_latest_memory_does_not_collapse_same_category_notes():
     from db.queries import get_all_latest_memory
 
     cur = _FakeCursor(fetchall_results=[[]])
     get_all_latest_memory(cur, max_age_days=14)
     sql, params = cur.executed[0]
-    assert "DISTINCT ON (ticker, category)" in sql
+    assert "DISTINCT ON" not in sql
     assert params == (14,)
 
 
-def test_latest_memory_summary_returns_summary_or_none():
-    from db.queries import latest_memory_summary
+def test_memory_note_exists_checks_exact_ticker_category_summary():
+    from db.queries import memory_note_exists
 
-    cur = _FakeCursor(fetchone_results=[{"summary": "Beat earnings."}])
-    assert latest_memory_summary(cur, "AAPL", "news") == "Beat earnings."
+    cur = _FakeCursor(fetchone_results=[{"?column?": 1}])
+    assert memory_note_exists(cur, "AAPL", "news", "Beat earnings.") is True
     sql, params = cur.executed[0]
     assert "IS NOT DISTINCT FROM" in sql  # NULL-safe comparison for macro (ticker=NULL) notes
-    assert params == ("AAPL", "news")
+    assert params == ("AAPL", "news", "Beat earnings.")
 
     cur = _FakeCursor(fetchone_results=[None])
-    assert latest_memory_summary(cur, "AAPL", "news") is None
+    assert memory_note_exists(cur, "AAPL", "news", "Beat earnings.") is False
+
+
+def test_memory_note_exists_distinguishes_notes_sharing_a_category():
+    # Regression: two different notes under the same (ticker, category) —
+    # e.g. two distinct 'macro' notes — must be checked independently, not
+    # collapsed to "does the newest note for this category match".
+    from db.queries import memory_note_exists
+
+    cur = _FakeCursor(fetchone_results=[None])
+    assert memory_note_exists(cur, None, "macro", "A brand new macro note.") is False

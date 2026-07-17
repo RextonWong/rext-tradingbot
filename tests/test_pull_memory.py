@@ -19,7 +19,7 @@ class _FakeCursor:
 
 
 def test_ingest_notes_inserts_new_notes():
-    # latest_memory_summary -> None (nothing stored yet), then upsert RETURNING id
+    # memory_note_exists -> None (not stored yet), then upsert RETURNING id
     cur = _FakeCursor(fetchone_results=[None, {"id": 1}])
     notes = [{"ticker": "AAPL", "category": "news", "summary": "Beat earnings."}]
 
@@ -31,9 +31,9 @@ def test_ingest_notes_inserts_new_notes():
     assert insert_params[0] == "AAPL" and insert_params[2] == "Beat earnings."
 
 
-def test_ingest_notes_skips_unchanged_duplicate():
-    # latest_memory_summary returns the SAME summary -> no insert this time
-    cur = _FakeCursor(fetchone_results=[{"summary": "Beat earnings."}])
+def test_ingest_notes_skips_exact_duplicate():
+    # memory_note_exists -> a row (truthy) -> this exact note was already ingested
+    cur = _FakeCursor(fetchone_results=[{"?column?": 1}])
     notes = [{"ticker": "AAPL", "category": "news", "summary": "Beat earnings."}]
 
     inserted = ingest_notes(cur, notes)
@@ -42,13 +42,39 @@ def test_ingest_notes_skips_unchanged_duplicate():
     assert not [sql for sql, _ in cur.executed if "INSERT INTO market_memory" in sql]
 
 
-def test_ingest_notes_reinserts_when_summary_changed():
-    cur = _FakeCursor(fetchone_results=[{"summary": "Old summary."}, {"id": 2}])
+def test_ingest_notes_inserts_when_summary_differs_from_any_existing():
+    cur = _FakeCursor(fetchone_results=[None, {"id": 2}])
     notes = [{"ticker": "AAPL", "category": "news", "summary": "New summary."}]
 
     inserted = ingest_notes(cur, notes)
 
     assert inserted == 1
+
+
+def test_ingest_notes_multiple_distinct_notes_same_category_all_insert_once():
+    # Regression test: a research pass often writes several distinct notes
+    # under the same category (e.g. 3 different 'macro' notes). Dedup must
+    # be per-exact-note, not "matches the newest row for this category" —
+    # otherwise the 2nd/3rd notes look "changed" forever and reinsert every
+    # autopilot restart.
+    cur = _FakeCursor(fetchone_results=[
+        None, {"id": 10},  # note 1: doesn't exist -> insert
+        None, {"id": 11},  # note 2: doesn't exist -> insert
+        None, {"id": 12},  # note 3: doesn't exist -> insert
+    ])
+    notes = [
+        {"ticker": None, "category": "macro", "summary": "CPI note."},
+        {"ticker": None, "category": "macro", "summary": "FOMC note."},
+        {"ticker": None, "category": "macro", "summary": "Tariff note."},
+    ]
+
+    inserted = ingest_notes(cur, notes)
+    assert inserted == 3
+
+    # Re-ingesting the identical batch: all three now exist -> zero inserts
+    cur2 = _FakeCursor(fetchone_results=[{"x": 1}, {"x": 1}, {"x": 1}])
+    inserted_again = ingest_notes(cur2, notes)
+    assert inserted_again == 0
 
 
 def test_ingest_notes_skips_note_missing_required_field():
@@ -100,7 +126,7 @@ def test_ingest_notes_one_bad_note_does_not_block_the_rest():
             if "INSERT INTO market_memory" in sql and params[0] == "BAD":
                 raise RuntimeError("constraint violation")
 
-    # latest_memory_summary(BAD), latest_memory_summary(GOOD), then GOOD's upsert RETURNING id
+    # memory_note_exists(BAD), memory_note_exists(GOOD), then GOOD's upsert RETURNING id
     cur = _ExplodingCursor(fetchone_results=[None, None, {"id": 5}])
     notes = [
         {"ticker": "BAD", "category": "news", "summary": "This one blows up."},
