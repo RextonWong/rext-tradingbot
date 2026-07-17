@@ -20,10 +20,13 @@ REM    scratch directory (SANDBOX below), never the real repo. Even in the
 REM    worst case it can only ever produce one file in a throwaway folder;
 REM    it never has the -ABILITY- to reach .env, autopilot.py, or git,
 REM    regardless of what a malicious fetched page tries to inject.
-REM --permission-mode acceptEdits is required for the Write to complete
-REM unattended (verified: without it, the write blocks pending an approval
-REM nobody is present to give) — confirmed safe to combine with the
-REM sandboxed cwd above since there's nothing there to damage.
+REM --permission-mode auto is required for WebSearch/WebFetch/Write to
+REM complete unattended (verified: acceptEdits covers Write but still
+REM blocks WebSearch/WebFetch pending an approval nobody is present to
+REM give; auto covers all three) — confirmed safe to combine with the
+REM sandboxed cwd above since there's nothing there to damage, and the
+REM same mode was the one used (implicitly, as the account default) during
+REM the escape-attempt testing in CLAUDE.md, which it declined every time.
 REM The watchlist lookup and the git add/commit/push are done here, by
 REM this deterministic script, not by the agent — same "AI proposes, code
 REM disposes" split as risk/checks.py. validate_memory.py is the gate:
@@ -51,7 +54,7 @@ copy /y research\research_prompt.md "%SANDBOX%\prompt.md" >nul
 echo %WATCHLIST% >> "%SANDBOX%\prompt.md"
 
 pushd "%SANDBOX%"
-type "prompt.md" | claude -p --tools "WebSearch,WebFetch,Write" --strict-mcp-config --permission-mode acceptEdits --output-format text >> "%~dp0%LOGFILE%" 2>&1
+type "prompt.md" | claude -p --tools "WebSearch,WebFetch,Write" --strict-mcp-config --permission-mode auto --output-format text >> "%~dp0%LOGFILE%" 2>&1
 popd
 
 if not exist "%SANDBOX%\market_memory.json" (

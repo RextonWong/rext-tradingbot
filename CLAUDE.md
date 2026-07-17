@@ -288,11 +288,15 @@ disposes" split (risk/checks.py for trades) applied to research too:
   WebFetch to research the current watchlist (told to it as plain text,
   fetched beforehand by trusted code) plus the macro picture, and write
   `market_memory.json` in its sandboxed cwd. Invoked with `--tools
-  "WebSearch,WebFetch,Write" --strict-mcp-config --permission-mode
-  acceptEdits` — the last flag was required for the Write to complete
-  unattended (verified: without it, the write blocks pending an approval
-  nobody is present to give); `--strict-mcp-config` keeps this account's
-  other MCP connectors (Gmail/Drive/Sellabot/etc.) from loading at all.
+  "WebSearch,WebFetch,Write" --strict-mcp-config --permission-mode auto`
+  — first tried `--permission-mode acceptEdits`, which covers Write but
+  still blocks WebSearch/WebFetch pending an approval nobody is present to
+  give (caught on the owner's first real test run: the agent correctly
+  refused to fabricate research rather than proceed without search access,
+  and the run aborted cleanly via the validate/notify failure path with no
+  bad commit); `auto` covers all three tool approvals. `--strict-mcp-config`
+  keeps this account's other MCP connectors (Gmail/Drive/Sellabot/etc.)
+  from loading at all.
 - **Trusted code's job** (`run_research.bat`, `research/get_watchlist.py`,
   `research/validate_memory.py`): fetch the real watchlist from
   `bot_settings` before invoking the agent (it never touches the DB
