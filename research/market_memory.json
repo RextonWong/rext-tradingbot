@@ -1,4 +1,105 @@
 {
-  "generated_at": null,
-  "notes": []
+  "generated_at": "2026-07-17T10:00:00Z",
+  "notes": [
+    {
+      "ticker": "TQQQ",
+      "category": "catalyst",
+      "summary": "SpaceX joined the Nasdaq-100 on July 7, triggering an estimated $27B in forced buying across index trackers; the next major catalyst window is the Mag-7 earnings cluster: Alphabet (July 22), Microsoft and Meta (July 29), Apple and Amazon (July 30), whose results will set the near-term direction for the Nasdaq-100.",
+      "detail": "QQQ fell 1.9% on July 13 ($725 to $711) then recovered on the July 14 CPI beat. Despite SpaceX's $1.75T valuation, its free-float weight in QQQ is ~1%, so rebalancing impact was real but contained. MACD turned positive for QQQ on July 13. Seasonally, July is QQQ's strongest month historically (90% win rate, 4.4% avg gain). Earnings risk is two-way: the AI capex narrative is being stress-tested this earnings season, and any large-cap miss or cautious guidance could cascade through leveraged long exposure.",
+      "sentiment": "mixed",
+      "sources": [
+        {"title": "SpaceX Joins Nasdaq-100 July 7 — What It Means for QQQ Investors", "url": "https://www.fool.com/investing/2026/07/06/spacex-joins-the-nasdaq-100-on-july-7-here-is-what/"},
+        {"title": "Tech Investors Look to July as QQQ's Historical 'Juggernaut' Month", "url": "https://seekingalpha.com/news/4606949-tech-investors-look-to-july-as-qqq-s-historical-juggernaut-month"},
+        {"title": "How SpaceX's Nasdaq-100 Inclusion Might Affect Options Pricing", "url": "https://www.cnbc.com/2026/07/06/heres-how-spacexs-nasdaq-100-inclusion-might-affect-options-pricing.html"},
+        {"title": "SpaceX Joins the Nasdaq-100 — ETFs That Feel It Most", "url": "https://www.etf.com/sections/news/spacex-joins-nasdaq-100-july-7-here-are-etfs-feel-it-most"}
+      ]
+    },
+    {
+      "ticker": "SQQQ",
+      "category": "research",
+      "summary": "SQQQ faces a structurally difficult setup this week: July is QQQ's seasonally strongest month, a softer-than-expected CPI print has compressed rate-hike odds, and Mag-7 earnings reporting through July 22-30 could sustain Nasdaq-100 momentum; the primary bull case for SQQQ is a hawkish FOMC surprise July 28-29 or a major earnings miss from a mega-cap name.",
+      "detail": "Post-CPI, CME FedWatch dropped July hike probability from 42% to ~17%. Semiconductors sold off sharply (contributing to earlier Nasdaq weakness), but TSMC's strong Q2 results and ASML's raised guidance suggest the sector's underlying demand hasn't broken. SQQQ gains only if Nasdaq-100 declines; the absence of a clear negative catalyst near-term limits its upside window.",
+      "sentiment": "bearish",
+      "sources": [
+        {"title": "Stock Market Live July 14 — S&P 500 Regaining Ground on Inflation Report", "url": "https://247wallst.com/investing/2026/07/14/stock-market-live-july-14-2026-sp-500-spy-regaining-lost-ground-on-inflation-report/"},
+        {"title": "Tech Investors Look to July as QQQ's Historical 'Juggernaut' Month", "url": "https://seekingalpha.com/news/4606949-tech-investors-look-to-july-as-qqq-s-historical-juggernaut-month"}
+      ]
+    },
+    {
+      "ticker": "SOXL",
+      "category": "news",
+      "summary": "The Philadelphia Semiconductor Index (SOX) sold off ~10.8% over 10 sessions through early July as markets questioned AI capex sustainability, Intel fell >20%, and Samsung's earnings missed the high bar set by the market; however, TSMC Q2 2026 beat the top of its guidance range (revenue +33.7% YoY, EPS +77.4% YoY) and ASML raised its sales forecast for a second time this year on strong AI chip demand, suggesting fundamental demand remains intact despite the valuation reset.",
+      "detail": "The SOXX ETF dropped 6.4% in a single session on July 1. JPMorgan flagged elevated retail leverage in Korean semiconductor stocks as a potential unwind risk. Q2 sector EPS growth is expected to be ~131% YoY, framing the selloff as a 'mid-cycle reset' rather than a structural peak. TSMC reported $40.2B revenue for Q2 2026 (above the $39-40.2B guided range), and full-year 2026 growth guidance stands above 30% in USD terms. Intel reports July 23 — another key inflection point for the index. Section 232 tariffs (25%) on advanced computing chips have been in force since Jan 15; Phase 2 expansion review is ongoing and could add supply-chain cost pressure.",
+      "sentiment": "mixed",
+      "sources": [
+        {"title": "Semiconductor Selloff Deepens As AI Spending Fears Hit Intel", "url": "https://www.forbes.com/sites/petercohan/2026/07/08/intel-stock-down-21-inside-the-july-2026-semiconductor-selloff/"},
+        {"title": "ASML Shares Fall After Hiking Sales Forecast Second Time on AI Chip Demand", "url": "https://www.cnbc.com/2026/07/15/asml-2q-earnings-ai-chips-orders.html"},
+        {"title": "Chip Stocks Sell Off After Samsung Earnings Fall Short of High AI Bar", "url": "https://www.cnbc.com/2026/07/07/chip-stocks-ai-selloff-samsung.html"},
+        {"title": "TSMC Q2 2026 Earnings — Revenue and Guidance", "url": "https://finance.yahoo.com/markets/stocks/articles/taiwan-semiconductor-reports-earnings-july-091000460.html"},
+        {"title": "Semiconductor Stocks Just Had Their Best Quarter Ever", "url": "https://www.axios.com/2026/07/01/semiconductor-ai-stocks-chips"}
+      ]
+    },
+    {
+      "ticker": "SOXS",
+      "category": "research",
+      "summary": "SOXS (3x inverse SOXX) has a near-term tailwind from the ~10.8% SOX index drawdown since late June, but TSMC's strong Q2 beat and ASML's raised guidance anchor the fundamental bull case for the sector, compressing the durability of the bearish thesis; Intel's July 23 earnings and any Phase 2 tariff expansion are the most actionable upside catalysts for SOXS.",
+      "detail": "The selloff has been driven by valuation fears (AI capex sustainability), Samsung's earnings miss, and retail leverage unwind risk (JPMorgan). The SOX index was at 12,967 as of July 10. For SOXS to sustain gains, either Intel would need to disappoint on July 23, or tariff expansion/export control tightening would need to materialize. TSMC and ASML results have already partially reset expectations higher on the demand side.",
+      "sentiment": "mixed",
+      "sources": [
+        {"title": "Semiconductor Selloff Deepens As AI Spending Fears Hit Intel", "url": "https://www.forbes.com/sites/petercohan/2026/07/08/intel-stock-down-21-inside-the-july-2026-semiconductor-selloff/"},
+        {"title": "ASML Shares Fall After Hiking Sales Forecast Second Time on AI Chip Demand", "url": "https://www.cnbc.com/2026/07/15/asml-2q-earnings-ai-chips-orders.html"}
+      ]
+    },
+    {
+      "ticker": "UPRO",
+      "category": "fundamentals",
+      "summary": "The S&P 500 is up ~9-10% YTD and near all-time highs entering the heart of Q2 earnings season, with consensus forecasting 23.3% YoY EPS growth and financials (JPMorgan, Goldman, Morgan Stanley) already reporting strong results; FOMC July 28-29 and the Mag-7 earnings slate (Alphabet, Microsoft, Meta, Apple, Amazon) in the final week of July are the dual macro and fundamental risk events that will determine whether UPRO extends or reverses its 2026 gains.",
+      "detail": "The S&P 500 has posted gains in 11 consecutive Julys. BofA has flagged 'extreme speculation' with high-multiple stocks gapping up in a pattern that has historically preceded valuation snapbacks; their year-end target implies meaningful downside from current levels. Ed Yardeni, by contrast, raised his target to 8,250. The July 14 CPI beat dropped 10-year yields and gave equities a broad lift. FOMC meeting July 28-29 now carries ~17% implied odds of a rate hike per CME FedWatch (down from 42% pre-CPI), but Fed Chair Warsh's hawkish tone provides a ceiling on rate optimism.",
+      "sentiment": "mixed",
+      "sources": [
+        {"title": "S&P 500 Earnings Outlook Hinges on Tech, Energy, and the Fed", "url": "https://www.forbes.com/sites/bill_stone/2026/07/05/sp-500-earnings-outlook-hinges-on-tech-energy-and-the-fed/"},
+        {"title": "S&P 500 Index, VOO, and SPY Outlook for July 2026: Key Catalysts to Watch", "url": "https://invezz.com/pk/news/2026/07/01/sandampp-500-index-voo-and-spy-outlook-for-july-2026-key-catalysts-to-watch/"},
+        {"title": "Stock Market Outlook: S&P 500 to Lose Much of 2026 Gains as Speculation Hits Extreme Levels", "url": "https://fortune.com/2026/07/05/stock-market-outlook-sp500-target-7100-ai-boom-speculation-extreme-levels/"},
+        {"title": "S&P 500's July Streak: 11 Consecutive Years of Gains", "url": "https://www.gurufocus.com/news/8940398/sp-500s-july-streak-11-consecutive-years-of-gains"}
+      ]
+    },
+    {
+      "ticker": null,
+      "category": "macro",
+      "summary": "June CPI printed 3.5% YoY vs 3.8% expected (core 2.6% vs ~2.9% expected), the largest single-month CPI decline since April 2020 and a material dovish surprise; CME FedWatch immediately cut July rate-hike odds from 42% to ~17%, lifting rate-sensitive equities broadly — but new Fed Chair Kevin Warsh testified same day that the improvement is 'not mission accomplished,' keeping a hike on the table.",
+      "detail": "Energy prices fell 5.7% on the month, the primary driver of the headline beat. Core CPI's flat monthly reading and 2.6% YoY reading suggest underlying disinflation is genuine, not merely energy-driven. The Fed has held rates at 3.5-3.75% for four consecutive FOMC meetings since the June 17 decision. Despite the softer print, the Fed's own 2026 PCE projection was revised up to 3.6% vs prior 2.7% — well above the 2% target. The dollar fell 0.6% on the day; gold and tech responded positively.",
+      "sentiment": "mixed",
+      "sources": [
+        {"title": "Inflation Eased More Than Expected in June as Gas Prices Fell, CPI Report Shows", "url": "https://www.cbsnews.com/news/june-2026-cpi-report/"},
+        {"title": "Latest Improvement on Inflation Isn't 'Mission Accomplished,' Warsh Says", "url": "https://www.cnn.com/2026/07/14/business/live-news/cpi-inflation-kevin-warsh-capitol-hill-testimony"},
+        {"title": "Federal Reserve Issues FOMC Statement (June 17, 2026)", "url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20260617a.htm"},
+        {"title": "Stock Market Live July 14 — S&P 500 Regaining Ground on Inflation Report", "url": "https://247wallst.com/investing/2026/07/14/stock-market-live-july-14-2026-sp-500-spy-regaining-lost-ground-on-inflation-report/"}
+      ]
+    },
+    {
+      "ticker": null,
+      "category": "macro",
+      "summary": "The FOMC meets July 28-29 — the primary scheduled macro risk event for the coming week — with a rate decision and press conference on July 29; the base case is a hold at 3.5-3.75%, but Fed Gov. Waller's recent hawkish signals and the Fed's upward PCE revision keep a surprise hike in play, which would be a sharp negative for all leveraged-long ETFs (TQQQ, SOXL, UPRO).",
+      "detail": "The July 28-29 FOMC meeting directly overlaps with the most concentrated week of Mag-7 earnings (Microsoft and Meta both July 29; Apple and Amazon July 30), creating compounded event risk. A hike + earnings disappointment combination would create maximum adverse conditions for leveraged long positions. The Fed's Monetary Policy Report to Congress was submitted July 10, 2026, and Fed Governor Waller's comments since the CPI print have signaled the central bank's focus has 'completely flipped' from labor market concerns to inflation containment.",
+      "sentiment": "neutral",
+      "sources": [
+        {"title": "Federal Reserve Interest Rate Decision July 2026: Market Analysis", "url": "https://intellectia.ai/blog/fed-interest-rate-decision-july-2026-market-analysis"},
+        {"title": "Fed Meeting Tracker 2026: How Interest Rate Shifts Shape Investor Strategy in July", "url": "https://www.forbes.com/sites/investor-hub/article/fed-meeting-tracker-interest-rate-strategy/"},
+        {"title": "FOMC Meeting Calendars and Information", "url": "https://www.federalreserve.gov/monetarypolicy/fomccalendars.htm"},
+        {"title": "Federal Reserve Monetary Policy Report July 2026", "url": "https://www.federalreserve.gov/monetarypolicy/files/20260710_mprfullreport.pdf"}
+      ]
+    },
+    {
+      "ticker": null,
+      "category": "macro",
+      "summary": "Section 232 semiconductor tariffs (25% on advanced computing chips) have been in place since January 15, 2026, and a July 1 review deadline required a Commerce Department report on potential Phase 2 expansion to virtually all chip imports — a broadening of tariffs would add material supply-chain cost pressure to SOXL constituents and weigh on Nasdaq-100 tech names reliant on cross-border chip flows.",
+      "detail": "The January 2026 tariff allows NVIDIA H200 exports to China under a 50% volume cap, third-party security testing, and 25% tariff. Domestic US data center use is exempt. The Phase 2 review could expand tariffs to all semiconductors crossing US borders, affecting the cost structure for Apple, AMD, Qualcomm, Broadcom, and other large SOXX/NDX constituents. US-China chip export controls (BIS rules) were simultaneously tightened in early 2026 for advanced AI chips to China and Macau.",
+      "sentiment": "bearish",
+      "sources": [
+        {"title": "Section 232 Semiconductor Tariff July 2026 Phase 2 Guide", "url": "https://www.tarifflens.ai/blog/section-232-semiconductor-tariff-july-2026-phase-2-guide"},
+        {"title": "White House: Adjusting Imports of Semiconductors and Semiconductor Manufacturing Equipment", "url": "https://www.whitehouse.gov/presidential-actions/2026/01/adjusting-imports-of-semiconductors-semiconductor-manufacturing-equipment-and-their-derivative-products-into-the-united-states/"},
+        {"title": "BIS Revises Export Review Policy for Advanced AI Chips Destined for China and Macau", "url": "https://www.morganlewis.com/pubs/2026/01/bis-revises-export-review-policy-for-advanced-ai-chips-destined-for-china-and-macau"}
+      ]
+    }
+  ]
 }
