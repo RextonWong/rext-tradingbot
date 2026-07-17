@@ -306,22 +306,36 @@ disposes" split (risk/checks.py for trades) applied to research too:
   `research/notify_result.py` pings Telegram on success or failure so a
   silent break doesn't go unnoticed for a week.
 - **`research/pull_memory.py`**: best-effort `git pull --ff-only` then
-  upserts each note via `upsert_market_memory`, skipping any note whose
-  summary is unchanged since last ingest (`latest_memory_summary` dedupe
-  query) — otherwise every autopilot restart within the same research week
-  would re-insert identical rows. One bad note in the JSON is skipped
-  individually, never drops the rest of the batch. Never raises — a broken
-  research file must never block trading.
+  upserts each note via `upsert_market_memory`, skipping any note that
+  already exists verbatim (`memory_note_exists(ticker, category, summary)`
+  — exact-content dedupe, not "matches the newest row for this
+  ticker+category": a single research pass routinely writes several
+  distinct notes under the same category, e.g. multiple `macro` notes on
+  different topics, and comparing against just the newest one made the
+  others look changed on every restart and reinsert forever — caught on
+  the owner's first real run, fixed same day). One bad note in the JSON is
+  skipped individually, never drops the rest of the batch. Never raises —
+  a broken research file must never block trading.
 
 Before scheduling this to run unattended, Claude Code's own auto-mode
 safety classifier twice declined to let the assistant execute
 `run_research.bat` itself via tool calls — correctly identifying it as
 "an unattended agent loop with approvals off" whose sandboxing it couldn't
 independently verify. Per that guidance, the assistant stopped and handed
-execution to the owner rather than working around the block: the owner
-runs `run_research.bat` manually to validate a first real end-to-end pass
-(check `research_run_<date>.log`, `research/market_memory.json`, and the
-git commit it produces) before the Scheduled Task is created.
+execution to the owner rather than working around the block. The owner's
+first two manual runs surfaced two real, now-fixed bugs: (1)
+`--permission-mode acceptEdits` covers Write but still blocks
+WebSearch/WebFetch pending an approval nobody is present to give in a
+headless run — the agent correctly refused to fabricate research rather
+than proceed blind, and the run aborted cleanly via the validate/notify
+failure path with no bad commit; switched to `--permission-mode auto`. (2)
+The `DISTINCT ON (category)` retrieval/dedupe queries silently collapsed
+multiple distinct same-category notes (see `pull_memory.py` above) — the
+third run confirmed clean (0 reinserted) after the fix. The
+`RextTradingBot-Research` Scheduled Task now exists (weekly, Sunday 6pm
+local, same `DisallowStartIfOnBatteries`/no-wake-from-off conventions as
+`RextTradingBot-Start`/`Stop`) — created only after a real end-to-end pass
+was verified clean.
 
 ## Current phase
 Live (production, region "my") trading API confirmed working 2026-07-05 via
