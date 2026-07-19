@@ -441,14 +441,33 @@ take an optional custom message so "research invalid, nothing committed"
 and "committed but not applied" send distinguishable alerts — the recovery
 action differs (rerun `apply_watchlist.py` alone vs. rerun everything).
 
-**Rollout safety**: `run_research.bat` currently has `APPLY_DRY_RUN=--dry-run`
-set at the top — the first real Opus-generated candidate list gets
-reviewed (log file + `apply_watchlist.py --dry-run`'s printed diff) before
-`update_settings` is ever allowed to touch the live watchlist for real,
-mirroring the Phase 2 precedent exactly ("created only after a real
-end-to-end pass was verified clean"). **Remove that line once that first
-review is done** — until then the watchlist will not actually change from
-the scheduled Sunday run, only the research notes will.
+**Rollout, completed 2026-07-19**: the first real run was manually
+triggered by the owner (not the scheduled task — same execution-boundary
+handoff as before, since Claude Code's own auto-mode classifier again
+declined to let the assistant run `run_research.bat` itself). It surfaced
+two real bugs, both fixed same-session:
+1. `run_research.bat` had em-dash characters in its own REM comments that
+   corrupted cmd.exe's batch parser under the active codepage — the script
+   failed outright before ever reaching the research step, with garbled
+   "'weekly' is not recognized" errors. Same class of issue already fixed
+   in `apply_watchlist.py`'s print statements, this time in the script
+   itself; fixed by keeping the whole file ASCII-only.
+2. `apply_watchlist.py` treated a Webull rate-limit response (HTTP 429)
+   identically to a genuinely untradable ticker. The first live 8-candidate
+   run made rapid back-to-back per-candidate quote/bars calls, tripped
+   Webull's rate limit, and wrongly rejected 3 of 8 real candidates (GDX,
+   LMT, XLU). Fixed with a retry-with-backoff specific to 429 responses
+   (`RATE_LIMIT_RETRIES`/`RATE_LIMIT_BACKOFF_SECONDS`) plus a 1s pacing
+   delay between candidates (`INTER_CANDIDATE_DELAY_SECONDS`) — re-running
+   against the same candidate list then correctly included all 8.
+
+After the fix, the owner reviewed the real diff in `--dry-run` (8 new
+picks at the cap — XLE, XBI, IWM, XLV, IBIT, GDX, LMT, XLU — plus AAPL/
+NVDA/SOXL/UPRO kept for open positions, SOXS/SQQQ/TQQQ dropped) and
+explicitly approved applying it for real. `bot_settings.watchlist` now
+reflects that 12-ticker result. `run_research.bat`'s `APPLY_DRY_RUN` flag
+is now cleared — every Sunday run from here applies for real,
+unattended, same trust level as the rest of the research pipeline.
 
 `research/research_prompt.md` was rewritten accordingly: the agent now
 does two things per run (screen the whole market for up to the stated cap

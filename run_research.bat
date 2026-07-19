@@ -38,11 +38,10 @@ REM No `pause` at the end: nobody is there to dismiss it.
 title Rext TradingBot - Weekly Research
 cd /d C:\Users\Rexton\Rext_TradingBot
 
-REM First real run of the new market-screening step stays in dry-run for
-REM the apply stage (see the plan's Verification section) -- the owner
-REM reviews one real Opus-generated candidate list before it can ever
-REM change the live watchlist. Remove this line once that review is done.
-set APPLY_DRY_RUN=--dry-run
+REM The first real run (2026-07-19) was reviewed by the owner in --dry-run
+REM before being applied manually; apply_watchlist.py now runs for real
+REM every week going forward.
+set APPLY_DRY_RUN=
 
 for /f %%i in ('.venv\Scripts\python.exe -c "import datetime;print(datetime.date.today().isoformat())"') do set TODAY=%%i
 set LOGFILE=research_run_%TODAY%.log
