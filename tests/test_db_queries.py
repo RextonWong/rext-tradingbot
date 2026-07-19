@@ -256,3 +256,22 @@ def test_memory_note_exists_distinguishes_notes_sharing_a_category():
 
     cur = _FakeCursor(fetchone_results=[None])
     assert memory_note_exists(cur, None, "macro", "A brand new macro note.") is False
+
+
+def test_update_settings_accepts_watchlist_max_size():
+    from db.queries import update_settings
+
+    cur = _FakeCursor()
+    update_settings(cur, watchlist_max_size=6)
+    sql, params = cur.executed[0]
+    assert "watchlist_max_size = %s" in sql
+    assert params == (6,)
+
+
+def test_update_settings_rejects_unknown_field():
+    from db.queries import update_settings
+    import pytest
+
+    cur = _FakeCursor()
+    with pytest.raises(ValueError):
+        update_settings(cur, not_a_real_field=1)

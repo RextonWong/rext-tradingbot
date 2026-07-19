@@ -304,11 +304,16 @@ if not controls_error:
                 "Watchlist (comma-separated tickers)", value=settings["watchlist"],
                 help="US-listed tickers the autopilot scans, e.g. AAPL, MSFT, NVDA",
             )
+            st.caption(
+                f"Auto-managed by the Sunday research pass (capped at {settings['watchlist_max_size']} new "
+                "picks/week — see below) — manual edits here are overwritten at the next run. Tickers with "
+                "an open position are always kept regardless of the cap."
+            )
             interval_input = st.number_input(
                 "Scan interval (seconds)", min_value=60, max_value=86400,
                 value=int(settings["scan_interval_seconds"]), step=60,
             )
-            c1, c2, c3 = st.columns(3)
+            c1, c2, c3, c4 = st.columns(4)
             max_pos_input = c1.number_input(
                 "Max $ per ticker", min_value=1.0, value=float(settings["max_position_value"]), step=100.0,
             )
@@ -318,6 +323,10 @@ if not controls_error:
             )
             max_loss_input = c3.number_input(
                 "Max daily loss ($)", min_value=1.0, value=float(settings["max_daily_loss"]), step=50.0,
+            )
+            max_watchlist_input = c4.number_input(
+                "Watchlist cap (new picks/week)", min_value=1, max_value=20,
+                value=int(settings["watchlist_max_size"]), step=1,
             )
             prompt_input = st.text_area(
                 "Strategy prompt (sent to Gemini)", value=settings["system_prompt"] or "", height=120,
@@ -330,6 +339,7 @@ if not controls_error:
                     max_position_value=max_pos_input,
                     max_exposure_pct=max_exp_input,
                     max_daily_loss=max_loss_input,
+                    watchlist_max_size=int(max_watchlist_input),
                     system_prompt=prompt_input.strip() or None,
                 )
                 st.success("Saved — the autopilot will use these from its next cycle.")

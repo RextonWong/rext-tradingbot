@@ -38,6 +38,7 @@ load_dotenv()
 from data.bars import get_daily_bars, get_intraday_bars
 from data.indicators import (
     classify_regime,
+    has_implausible_gap,
     macro_stance_line,
     regime_line,
     ticker_indicators,
@@ -298,6 +299,10 @@ def build_market_data(ticker, prices: QuotePrices, bars: list[dict] | None, posi
             ind_parts.append(f"volume {vol['ratio']:.1f}x 20d avg" + (" (unusual)" if vol["ratio"] >= 2 else ""))
         if ind_parts:
             lines.append(f"{ticker} indicators: " + ", ".join(ind_parts) + ".")
+        if has_implausible_gap(bars):
+            lines.append(f"{ticker} regime: UNKNOWN (data gap — possibly an unadjusted split, skipped).")
+        else:
+            lines.append(f"{ticker} regime (from its own price/SMA trend): {classify_regime(ind)}.")
         lines.append("Recent daily bars, newest first (date O/H/L/C, volume):")
         for b in bars[:30]:
             date = str(b.get("time", ""))[:10]

@@ -1,8 +1,8 @@
-"""Read-only helper: prints the current bot_settings.watchlist as a
-comma-separated line and exits. Used by the weekly research agent
-(run_research.bat) so it researches whatever the bot is actually trading
-right now, without needing raw SQL access — the research agent's Bash
-allowlist only permits running this script, not arbitrary queries.
+"""Read-only helper: prints the current bot_settings.watchlist (line 1) and
+watchlist_max_size (line 2), then exits. run_research.bat (trusted code,
+not the sandboxed agent) calls this to know what the bot is currently
+trading and how many new picks it can add, before composing the weekly
+research prompt.
 
 Usage: python research/get_watchlist.py
 """
@@ -24,3 +24,4 @@ if __name__ == "__main__":
         settings = get_settings(cur)
         conn.commit()  # get_settings may insert the default row
     print(settings["watchlist"])
+    print(settings["watchlist_max_size"])

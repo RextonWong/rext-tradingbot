@@ -337,6 +337,132 @@ local, same `DisallowStartIfOnBatteries`/no-wake-from-off conventions as
 `RextTradingBot-Start`/`Stop`) — created only after a real end-to-end pass
 was verified clean.
 
+## Dynamic, unrestricted weekly-selected watchlist (2026-07-19)
+The watchlist is no longer fixed. Previously `bot_settings.watchlist` was a
+manually-set 5-ticker list (TQQQ, SOXL, UPRO, SQQQ, SOXS) — see "Risk
+posture change (2026-07-10)" above, which deliberately concentrated the
+bot onto leveraged ETFs only after undisciplined free-form stock-picking
+lost money in the first sessions. This is a deliberate reversal of that
+decision: the owner asked for the weekly research pass to screen the
+*entire* US stock/ETF market — explicitly confirmed as "fully
+unrestricted" (any sector, any market cap, any instrument type, not just
+leveraged ETFs) after being warned this is the option closest to what
+caused those original losses. The mitigation isn't a narrower universe —
+it's making sure the same regime-following discipline binds on whatever
+gets picked, plus new deterministic guardrails a fixed 5-name universe
+never needed (below). Auto-applies weekly, Telegram-notified, no manual
+approval gate — same trust level the research-memory pipeline already had.
+
+**The hardcoded per-ticker strategy text is gone.** The old live
+`bot_settings.system_prompt` (edited via the dashboard, not
+version-controlled in this repo) hardcoded a table: "TQQQ (3x Nasdaq) — BUY
+only when QQQ regime is UPTREND... SQQQ (3x short Nasdaq) — BUY only when
+QQQ regime is DOWNTREND," which only worked for exactly 5 known tickers.
+Replaced with one generalized rule: **BUY only when a ticker's own regime
+is UPTREND**, computed from its own SMA50/SMA200 (`autopilot.build_market_data`
+now shows a `"{ticker} regime (from its own price/SMA trend): ..."` line
+for every scan, using `data.indicators.classify_regime` — previously only
+applied to the 3 fixed index proxies QQQ/SPY/SOXX for the shared macro
+block, never to the scanned ticker itself). This single rule already
+handles inverse/leveraged instruments correctly without any special-casing:
+a sustained Nasdaq downtrend mechanically produces a *rising* SQQQ price,
+which mechanically produces `close > SMA50 > SMA200` in SQQQ's own data —
+i.e. "SQQQ's own regime reads UPTREND" during a Nasdaq downtrend, which is
+exactly correct. Two consequences worth knowing, not bugs: (1) daily-
+rebalanced leveraged/inverse funds decay, so their own SMAs lag/understate
+the underlying move vs. reading the index directly — expect **fewer**
+leveraged/inverse entries than the old QQQ-proxy scheme, a feature given
+this account's loss history on leveraged instruments; (2) the old prompt's
+leverage-awareness ("faster profit-taking given 3x moves") wasn't
+reintroduced — ATR14/ATR% is already a ticker-agnostic volatility measure
+that needs no separate leverage-awareness. The fixed QQQ/SPY/SOXX/VIXY
+macro block still shows as broad additional context, it's just no longer
+the primary per-ticker gate. The rewritten prompt text isn't in this repo
+(same as before — only the unrelated `DEFAULT_SYSTEM_PROMPT` fallback in
+`autopilot.py` is); applied directly to the live `bot_settings` row.
+
+**New safety measures, added beyond what was explicitly asked for** (an
+unrestricted universe raises risks a 5-name leveraged-ETF list never
+had — surfaced to the owner before building, not silently included):
+- `data.indicators.has_implausible_gap(bars, threshold=0.45)`: flags any
+  close-to-close move exceeding 45% in the lookback as a probable
+  unadjusted-split data glitch rather than a real move. Nothing in
+  `data/bars.py` confirms Webull's history is split-adjusted; this never
+  mattered while regime classification only ran on 3 near-split-proof
+  indices, but matters once it runs on arbitrary leveraged ETFs and
+  micro-caps, where reverse splits are common. When it fires,
+  `build_market_data` shows `"regime: UNKNOWN (data gap...)"` instead of a
+  confidently-wrong label, and the strategy prompt treats UNKNOWN the same
+  as MIXED (no new entries). Also used as a hard reject in
+  `apply_watchlist.py` before a new ticker ever reaches the watchlist.
+- A minimum liquidity floor in `research/apply_watchlist.py`
+  (`MIN_AVG_DOLLAR_VOLUME = $1,000,000/day`, from ~30 daily bars): nothing
+  else in the pipeline stops a thinly-traded name from being accepted just
+  because it happened to return a quote once.
+
+**`research/apply_watchlist.py`** (new) is the deterministic "code
+disposes" half — the weekly agent only ever proposes tickers by name;
+nothing is trusted as tradable until re-verified here against LIVE Webull
+data. Three gates per candidate, any one of which drops it without
+aborting the batch: a real quote fetch succeeds (catches hallucinated/
+delisted/mistyped tickers), the liquidity floor above, and the gap guard
+above. Candidates are sorted by the agent's own `confidence` field
+(0.0-1.0), not list order, before truncating to `bot_settings.watchlist_max_size`
+(new column, default 8, dashboard-editable like every other risk knob —
+raising it doesn't raise aggregate risk since `max_exposure_pct` already
+caps *total* exposure regardless of ticker count, so a higher cap is pure
+diversification). **A ticker with an open position (checked across both
+`env='my'` and `env='test'` — `bot_settings` has no env column, it's one
+shared row) is NEVER dropped and NEVER counts against the cap**, even if
+that week's research doesn't pick it again — otherwise the bot would lose
+the ability to ever scan/manage/exit it. This can legitimately make the
+effective watchlist bigger than the cap; that's intended safety behavior,
+not something to "fix" later by force-dropping a held position. If zero
+candidates survive validation, `bot_settings.watchlist` is left untouched
+entirely (never blanked) and a distinct "skipped" Telegram message fires
+instead of the normal added/removed/kept diff. Applies directly to
+Postgres from within `run_research.bat` (no restart-triggered sync needed
+like `pull_memory.py` uses — `autopilot.py` already re-reads
+`bot_settings` at the top of every cycle, so a direct write takes effect
+on the very next scan).
+
+**`run_research.bat`** now: fetches both the current watchlist and the cap
+(`research/get_watchlist.py` extended to print a second line), runs the
+agent with `--model opus` per the owner's request (a weekly cadence keeps
+this to a reasonable amount of Claude usage), requires BOTH
+`market_memory.json` and `watchlist_candidates.json` to exist (all-or-
+nothing), validates both (`validate_memory.py` and the new
+`validate_watchlist.py`), commits/pushes both together, then runs
+`apply_watchlist.py` for real as the final step — committing before
+applying so an `apply_watchlist.py` failure (e.g. DB unreachable) still
+leaves the week's candidates safely recorded for a cheap retry without
+burning another Opus call. `research/notify_result.py` was extended to
+take an optional custom message so "research invalid, nothing committed"
+and "committed but not applied" send distinguishable alerts — the recovery
+action differs (rerun `apply_watchlist.py` alone vs. rerun everything).
+
+**Rollout safety**: `run_research.bat` currently has `APPLY_DRY_RUN=--dry-run`
+set at the top — the first real Opus-generated candidate list gets
+reviewed (log file + `apply_watchlist.py --dry-run`'s printed diff) before
+`update_settings` is ever allowed to touch the live watchlist for real,
+mirroring the Phase 2 precedent exactly ("created only after a real
+end-to-end pass was verified clean"). **Remove that line once that first
+review is done** — until then the watchlist will not actually change from
+the scheduled Sunday run, only the research notes will.
+
+`research/research_prompt.md` was rewritten accordingly: the agent now
+does two things per run (screen the whole market for up to the stated cap
+of new candidates, ranked by its own confidence; research every ticker
+that matters this week — new picks AND the current/carried-forward
+watchlist, so a ticker kept only because of an open position doesn't go
+research-blind) and writes two files instead of one. It's explicitly told
+it won't be informed whether a candidate is leveraged/inverse (conviction
+and stops come from the regime label and ATR% only), to prefer objective
+screening signals over generic "hot stock" listicles, and the prompt-
+injection guardrail was extended to also cover pump-and-dump-style
+manipulation nudges from untrusted fetched content. An empty candidate
+list is explicitly valid ("no attractive setup this week").
+
 ## Current phase
 Live (production, region "my") trading API confirmed working 2026-07-05 via
 a read-only probe: token flow OK (first token takes ~2 min to activate,

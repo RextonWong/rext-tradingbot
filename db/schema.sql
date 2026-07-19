@@ -74,6 +74,12 @@ CREATE TABLE IF NOT EXISTS bot_settings (
     max_daily_loss          NUMERIC NOT NULL DEFAULT 300 CHECK (max_daily_loss > 0),
     paused                  BOOLEAN NOT NULL DEFAULT FALSE,
     system_prompt           TEXT,
+    -- Cap on the dynamically-selected weekly watchlist (research/apply_watchlist.py).
+    -- Tickers with an open position are always kept regardless of this cap —
+    -- it only bounds how many NEW picks get added. Raising it doesn't raise
+    -- aggregate risk: max_exposure_pct already caps total exposure regardless
+    -- of ticker count, so a higher cap is pure diversification, not more risk.
+    watchlist_max_size      INT NOT NULL DEFAULT 8 CHECK (watchlist_max_size BETWEEN 1 AND 20),
     updated_at              TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 

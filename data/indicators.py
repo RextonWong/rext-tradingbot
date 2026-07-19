@@ -67,6 +67,25 @@ def volume_anomaly(bars: list[dict], n: int = 20) -> dict:
     }
 
 
+def has_implausible_gap(bars: list[dict], threshold: float = 0.45) -> bool:
+    """True if any close-to-close move in the lookback exceeds threshold —
+    a plausible signature of an unadjusted split rather than a real price
+    move. Nothing in data/bars.py confirms Webull's history is split-
+    adjusted; this only mattered while regime classification ran on 3
+    near-split-proof indices (QQQ/SPY/SOXX), but matters for real once it
+    runs on arbitrary leveraged/inverse ETFs and micro-caps, where reverse
+    splits are common and would otherwise silently corrupt SMA/ATR math
+    into a confidently-wrong regime label right when it matters most.
+    """
+    closes = _closes_oldest_first(bars)
+    for prev, cur in zip(closes[:-1], closes[1:]):
+        if prev <= 0:
+            continue
+        if abs(cur - prev) / prev > threshold:
+            return True
+    return False
+
+
 def classify_regime(ind: dict) -> str:
     """UPTREND / DOWNTREND / MIXED from close vs SMA50 vs SMA200. Falls back
     to SMA20/SMA50 when 200 days of history aren't available.

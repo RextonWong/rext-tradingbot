@@ -203,6 +203,7 @@ def update_settings(cur, **fields):
     allowed = {
         "watchlist", "scan_interval_seconds", "max_position_value",
         "max_exposure_pct", "max_daily_loss", "paused", "system_prompt",
+        "watchlist_max_size",
     }
     unknown = set(fields) - allowed
     if unknown:

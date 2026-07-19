@@ -371,6 +371,31 @@ def test_build_market_data_no_bars_no_position():
     assert "hold no position" in text
 
 
+def test_build_market_data_includes_own_regime_line():
+    from autopilot import QuotePrices, build_market_data
+
+    prices = QuotePrices(Decimal("100"), Decimal("100.1"), Decimal("100.05"))
+    bars = [{"time": "2026-07-01", "open": str(90 + i), "high": str(90 + i), "low": str(90 + i),
+             "close": str(90 + i), "volume": "1000"} for i in range(60)][::-1]  # rising -> UPTREND
+
+    text = build_market_data("AAPL", prices, bars, None)
+    assert "AAPL regime (from its own price/SMA trend): UPTREND." in text
+
+
+def test_build_market_data_flags_implausible_gap_as_unknown_regime():
+    from autopilot import QuotePrices, build_market_data
+
+    prices = QuotePrices(Decimal("100"), Decimal("100.1"), Decimal("100.05"))
+    flat = [{"time": "2026-07-01", "open": "10", "high": "10", "low": "10", "close": "10", "volume": "1000"}
+            for _ in range(10)]
+    spike = [{"time": "2026-07-11", "open": "25", "high": "25", "low": "25", "close": "25", "volume": "1000"}]
+    bars = spike + flat  # newest-first: today jumps 150% vs yesterday
+
+    text = build_market_data("MICROCAP", prices, bars, None)
+    assert "MICROCAP regime: UNKNOWN (data gap" in text
+    assert "MICROCAP regime (from its own price/SMA trend)" not in text
+
+
 def test_build_market_data_flags_volume_spike():
     from autopilot import QuotePrices, build_market_data
 
