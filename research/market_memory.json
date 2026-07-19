@@ -2,105 +2,192 @@
   "generated_at": "2026-07-19T12:00:00Z",
   "notes": [
     {
-      "ticker": "TQQQ",
-      "category": "research",
-      "summary": "Nasdaq-100 faces a mixed setup heading into the week of July 21: July is historically QQQ's strongest month (90% win rate, ~4.4% avg return), but the index fell ~1.9% on July 13 and tech/growth names have been under rotation pressure. Alphabet and Tesla report July 22, making this a near-term binary event for the index.",
-      "detail": "QQQ dropped from ~$725 to ~$712 on July 13. AI infrastructure capex by hyperscalers is projected to exceed $650B in 2026, supporting the long-term earnings narrative for top holdings (NVIDIA, Microsoft). However, the Fed removed its cut bias at the June 17 meeting and 9 of 18 dot-plot participants now project a hike, creating a headwind for high-multiple tech. The 'earnings superweek' (Alphabet/Tesla July 22, Microsoft/Meta July 29) is the dominant near-term catalyst — Wall Street is demanding proof that $700B+ AI capex translates to revenue. QQQ was described as clinging to EMA-50 with $700 as a key support level.",
-      "sentiment": "mixed",
-      "sources": [
-        {"title": "Tech investors look to July as QQQ's historical 'juggernaut' month | Seeking Alpha", "url": "https://seekingalpha.com/news/4606949-tech-investors-look-to-july-as-qqq-s-historical-juggernaut-month"},
-        {"title": "Invesco QQQ Trust Series 1 Stock Analysis: Bears Test Key Support July 2026", "url": "https://en.cryptonomist.ch/2026/07/17/invesco-qqq-trust-series-1-stock-clings-to-ema50-as-700-looms/"},
-        {"title": "Big tech earnings outlook: Wall Street demands receipts on $700 billion AI spree", "url": "https://invezz.com/nz/news/2026/07/18/big-tech-earnings-outlook-wall-street-demands-receipts-on-dollar700b-ai-spree/"},
-        {"title": "Why I'm Loading Up on QQQ in 2026 | The Motley Fool", "url": "https://www.fool.com/investing/2026/07/04/why-im-loading-up-on-qqq-in-2026/"}
-      ]
-    },
-    {
-      "ticker": "SQQQ",
-      "category": "research",
-      "summary": "SQQQ is the inverse of TQQQ/QQQ. The Nasdaq-100's underlying sentiment is mixed-to-bearish short-term: the index has broken below recent highs under rotation pressure, the Fed is hawkish, and earnings misses from Alphabet/Tesla (reporting July 22) could accelerate tech weakness.",
-      "detail": "Key risks to SQQQ holders (i.e., bullish risks for Nasdaq-100): historically strong July seasonality, potential for upside earnings surprises from Alphabet/Tesla, and still-robust AI capex tailwinds. Risks supporting SQQQ: Fed hawkishness with possible hike, valuation pressure from the semiconductor selloff spilling into mega-cap tech sentiment, and broad rotation out of large-cap growth into value/defensives last week.",
-      "sentiment": "mixed",
-      "sources": [
-        {"title": "Invesco QQQ Trust Series 1 Stock Analysis: Bears Test Key Support July 2026", "url": "https://en.cryptonomist.ch/2026/07/17/invesco-qqq-trust-series-1-stock-clings-to-ema50-as-700-looms/"},
-        {"title": "Fed interest rate decision June 2026: Fed holds rates steady", "url": "https://www.cnbc.com/2026/06/17/fed-interest-rate-decision-june-2026.html"}
-      ]
-    },
-    {
-      "ticker": "SOXL",
-      "category": "news",
-      "summary": "The PHLX Semiconductor Index (SOX) has suffered a severe July selloff — down from ~12,967 on July 10 to ~11,867 on July 16, with the broader semi ETF (SOXX) off more than 17% for the month. Multiple converging catalysts triggered the rout: Meta launching a cloud compute business (reducing AI chip demand concentration), DeepSeek developing its own proprietary chip, Intel's 18A process delays, and broad valuation reset concerns after a 130% 12-month rally.",
-      "detail": "Individual stock damage: Micron -13% in a single session (~$38B market cap wiped), Intel -21% over 7 days, AMD -7-8%. The SOX was described as 'on the verge of a bear market' as of July 17. Structural headwinds: (1) Section 232 tariffs of 25% on advanced AI chips (NVIDIA H200, AMD MI325X) in effect since January 2026, with a Commerce Dept review point reached July 1 that may lead to further tariff adjustments; (2) DeepSeek's chip ambitions, if realized, would erode Nvidia's China-adjacent revenue; (3) Meta Compute reframes hyperscaler AI capacity as a commodity. Some analysts call this a 'mid-cycle reset' and maintain 12-month price targets, citing still-strong earnings fundamentals.",
+      "ticker": null,
+      "category": "macro",
+      "summary": "S&P 500 fell ~1.5% and Nasdaq fell ~2.9% on the week ending July 17, 2026, driven by a broad semiconductor selloff and rising Middle East tensions. Weekly close: S&P ~7,458, Nasdaq ~25,520.",
+      "detail": "Chipmakers led the decline on concerns about hyperscaler AI capex sustainability, sparked by Chinese startup Moonshot's Kimi K3 model launch (echoes of DeepSeek shock) and Alphabet's reported Gemini 3.5 Pro delays. Roughly $3.3T of chip-stock market value has been erased since late June per press coverage.",
       "sentiment": "bearish",
       "sources": [
-        {"title": "Chip Stocks Selloff July 2026 | AI Semiconductors Crashing - TNN", "url": "https://truthsandnews.com/investing/chip-stocks-selloff-july-2026-ai-semiconductors-crashing"},
-        {"title": "Semiconductor Selloff Deepens As AI Spending Fears Hit Intel | Forbes", "url": "https://www.forbes.com/sites/petercohan/2026/07/08/intel-stock-down-21-inside-the-july-2026-semiconductor-selloff/"},
-        {"title": "Stock Market Today, July 17: Stocks Slide as Semiconductor Rout Deepens | Motley Fool", "url": "https://www.fool.com/coverage/stock-market-today/2026/07/17/stock-market-today-july-17-stocks-slide-as-semiconductor-rout-deepens/"},
-        {"title": "What Triggered the Recent Semiconductor Sell-Off | Kavout", "url": "https://www.kavout.com/market-lens/what-triggered-the-recent-semiconductor-sell-off"},
-        {"title": "US Imposes 25% Tariff on Semiconductors Under Section 232 - GHY International", "url": "https://www.ghy.com/trade-compliance/us-25-percent-tariff-semiconductors-section-232/"},
-        {"title": "S&P 500 closes lower, Nasdaq falls more than 1% as chip stocks suffer: CNBC Live", "url": "https://www.cnbc.com/2026/07/16/stock-market-today-live-updates.html"}
-      ]
-    },
-    {
-      "ticker": "SOXS",
-      "category": "news",
-      "summary": "SOXS is the inverse of SOXL/SOXX. The semiconductor sector's underlying trend is sharply bearish in July 2026 — SOX has dropped ~8.5% in just one week (July 10–16), and the broader monthly loss for the semi ETF exceeds 17%. The multiple headwinds (Meta Compute, DeepSeek chip, Intel delays, tariffs, valuation) show no sign of near-term resolution.",
-      "detail": "Key risks to SOXS holders (i.e., bullish risks for semis): analyst 'mid-cycle reset' calls with intact 12-month targets, still-robust hyperscaler AI capex of $649B projected for 2026, and the possibility of a technical bounce after an oversold move. AMD's 'Advancing AI' event was upcoming as of July 16 — a product catalyst that could spark a relief rally in the sector. The FOMC meeting July 28-29 could also be a catalyst if the Fed signals patience.",
-      "sentiment": "bearish",
-      "sources": [
-        {"title": "AI Chip Stocks July 2026 Selloff: What Investors Need to Know Now | Intellectia", "url": "https://intellectia.ai/blog/ai-chip-stocks-july-2026-selloff"},
-        {"title": "Advanced Micro Devices shares dropped $28 on July 16 | Eciks", "url": "https://eciks.org/14313-41287-amd-stock-falls-chip-selloff-ai-day"},
-        {"title": "Semiconductor Stocks July 2026: NVDA vs AMD Investment Analysis | Intellectia", "url": "https://intellectia.ai/blog/semiconductor-stocks-july-2026"}
-      ]
-    },
-    {
-      "ticker": "UPRO",
-      "category": "research",
-      "summary": "The S&P 500 fell ~1.6% last week as investors rotated from large-cap growth into value and defensives, but partially recovered on July 14 after June CPI came in soft (headline -0.4% m/m, +3.5% y/y; core +2.6% y/y). The index holds above its 50-day EMA and a bullish flag is forming, but the week of July 21 is a make-or-break earnings gauntlet (Alphabet and Tesla report July 22).",
-      "detail": "SPX 7,621 is cited as the level to clear for a push toward 8,000 to become the base case. The June CPI provided temporary relief — the largest monthly headline decline since April 2020 — driven by a 5.7% drop in energy. However, core CPI at +2.6% y/y remains above the Fed's 2% target, keeping rate-hike risk alive. The July 28-29 FOMC is the next major macro event; markets expect a hold but watch for any change in the tightening bias. Q2 earnings season began July 14 with banks (JPMorgan, Goldman, Morgan Stanley) generally strong on investment banking revenue. Big tech is the next test. SPX combined Q2 earnings growth expectations remain positive if mega-cap tech delivers.",
-      "sentiment": "mixed",
-      "sources": [
-        {"title": "S&P 500 Index, VOO, and SPY outlook for July 2026: Key catalysts to watch | Invezz", "url": "https://invezz.com/pk/news/2026/07/01/sandampp-500-index-voo-and-spy-outlook-for-july-2026-key-catalysts-to-watch/"},
-        {"title": "S&P 500's July Streak: 11 Consecutive Years of Gains | GuruFocus", "url": "https://www.gurufocus.com/news/8940398/sp-500s-july-streak-11-consecutive-years-of-gains"},
-        {"title": "Consumer Price Index News Release - June 2026 | BLS", "url": "https://www.bls.gov/news.release/archives/cpi_07142026.htm"},
-        {"title": "Consumer price index inflation report June 2026 | CNBC", "url": "https://www.cnbc.com/2026/07/14/consumer-price-index-inflation-report-june-2026.html"}
+        {"title": "Stock market today: Dow, S&P 500, Nasdaq post weekly losses as semiconductors get smoked", "url": "https://finance.yahoo.com/markets/live/stock-market-today-friday-july-17-dow-sp-500-nasdaq-092345307.html"},
+        {"title": "Tech stocks lead steep global selloff as investors lose faith in AI chip trade", "url": "https://fortune.com/2026/07/17/tech-stocks-global-selloff-as-investors-ai-semiconductor-chips/"}
       ]
     },
     {
       "ticker": null,
       "category": "macro",
-      "summary": "The Fed held rates at 3.5–3.75% on June 17 but pivoted hawkish: the dot plot removed prior cut guidance, and 9 of 18 members now project at least one hike before year-end under new Chair Kevin Warsh. The next FOMC decision is July 29 — markets expect a hold, but the option to tighten remains explicitly on the table.",
-      "detail": "The median 2026 year-end fed funds projection moved to 3.8% (up from 3.4% in March). This is a meaningful shift: the removal of easing bias and the possibility of resumed tightening creates a discount-rate headwind for long-duration growth assets (Nasdaq-100, semis) and supports the ongoing rotation into value and defensives. Fed's Monetary Policy Report to Congress was delivered July 10, 2026. The Fed Funds futures market is pricing in a hold at the July 29 meeting, but any hawkish surprise in language could reprice risk assets sharply.",
-      "sentiment": "bearish",
+      "summary": "June CPI (released July 14) came in softer than expected: headline -0.4% m/m, 3.5% y/y (vs 3.8% expected); core flat m/m, 2.6% y/y. Energy index -5.7% m/m offset service stickiness.",
+      "detail": "The cooler print reduced near-term Fed hike odds but core services and shelter remain the sticky components. Gas fell hard on the month but is still up 26.7% YoY. Print set a more dovish tone into the July 28-29 FOMC.",
+      "sentiment": "bullish",
       "sources": [
-        {"title": "Fed interest rate decision June 2026: Fed holds rates steady | CNBC", "url": "https://www.cnbc.com/2026/06/17/fed-interest-rate-decision-june-2026.html"},
-        {"title": "Federal Reserve issues FOMC statement June 17 2026 | Federal Reserve", "url": "https://www.federalreserve.gov/newsevents/pressreleases/monetary20260617a.htm"},
-        {"title": "Fed Meeting Tracker 2026 | Forbes", "url": "https://www.forbes.com/sites/investor-hub/article/fed-meeting-tracker-interest-rate-strategy/"},
-        {"title": "REPORT TO CONGRESS Monetary Policy Report July 2026 | Federal Reserve", "url": "https://www.federalreserve.gov/monetarypolicy/files/20260710_mprfullreport.pdf"}
+        {"title": "Consumer price index inflation report June 2026", "url": "https://www.cnbc.com/2026/07/14/consumer-price-index-inflation-report-june-2026.html"},
+        {"title": "Inflation eased more than expected in June as gas prices fell, CPI report shows", "url": "https://www.cbsnews.com/news/june-2026-cpi-report/"}
       ]
     },
     {
       "ticker": null,
       "category": "macro",
-      "summary": "June CPI (released July 14) came in softer than expected: headline -0.4% m/m (largest monthly drop since April 2020), +3.5% y/y; core unchanged m/m, +2.6% y/y. Energy fell 5.7% in June and was the dominant driver. The soft print provided a brief relief rally for equities but inflation remains above the Fed's 2% target.",
-      "detail": "The 3.5% headline y/y and 2.6% core y/y readings are still elevated relative to the Fed's 2% mandate, which is why the FOMC was able to maintain hawkish language despite the monthly CPI decline. The next CPI release is August 12, 2026 (for July data), after the July 28-29 FOMC meeting — meaning the Fed will make its July decision without July inflation data. If energy prices bounce back (oil spike was flagged as a risk), inflation could re-accelerate and harden the case for a hike.",
+      "summary": "Next FOMC meeting is July 28-29, 2026 with the decision at 2pm ET on July 29. Market is pricing near-zero probability of a change from the current 3.50-3.75% target range, with June minutes showing officials split on the next move.",
+      "detail": "June minutes showed some officials worried about tariff/energy-driven inflation persistence while others saw room to ease. Powell's press conference and any dot-plot commentary will be the near-term risk event.",
       "sentiment": "neutral",
       "sources": [
-        {"title": "Consumer Price Index Summary - June 2026 | BLS", "url": "https://www.bls.gov/news.release/cpi.nr0.htm"},
-        {"title": "US CPI Inflation Cools in July 2026: Fed Policy Impact | Intellectia", "url": "https://intellectia.ai/blog/us-cpi-inflation-fed-policy-july-2026"},
-        {"title": "Schedule of Releases for the Consumer Price Index | BLS", "url": "https://www.bls.gov/schedule/news_release/cpi.htm"}
+        {"title": "Fed officials were split on direction of interest rates at last meeting, minutes show", "url": "https://www.cnbc.com/2026/07/08/fed-minutes-june-2026-.html"},
+        {"title": "FOMC Meeting Schedule July 2026", "url": "https://fedratecalc.com/fomc-meeting-schedule/july-2026/"}
+      ]
+    },
+    {
+      "ticker": null,
+      "category": "macro",
+      "summary": "Renewed US-Iran hostilities disrupted Strait of Hormuz traffic (57 transits Fri-Sun, >50% weekly drop). Brent hit ~$85.92, one-month high; WTI closed around $79. Geopolitical risk premium is back in oil.",
+      "sentiment": "mixed",
+      "sources": [
+        {"title": "Oil prices hit 1-month high as US-Iran attacks dim Strait of Hormuz outlook", "url": "https://www.aljazeera.com/economy/2026/7/14/oil-hits-1-month-high-as-us-iran-fighting-clouds-strait-of-hormuz-outlook"},
+        {"title": "Oil prices rise as U.S. launches new Iran airstrikes, while Trump abandons Strait of Hormuz fee", "url": "https://www.cnbc.com/2026/07/14/oil-prices-today-brent-wti-hormuz-trump-toll-iran.html"}
       ]
     },
     {
       "ticker": null,
       "category": "catalyst",
-      "summary": "The week of July 21 is a high-stakes catalyst cluster: Alphabet and Tesla report earnings July 22 (after close), followed by Microsoft and Meta on July 29, and the FOMC decision also on July 29. Combined, these events represent over $16 trillion in market cap and are widely described as 'make-or-break' for the current equity rally.",
-      "detail": "Street expectations: Alphabet Q2 revenue ~$116.8B with focus on Google Cloud sustaining 63% growth; Microsoft Azure growth below 35% would be treated as a severe deceleration; Meta must justify $125B+ capex with ad-revenue proof; Tesla is a wildcard. The overarching question across all mega-cap tech: does $649B in combined 2026 AI capex (MSFT, GOOGL, AMZN, META) produce revenue growth fast enough to justify multiples? The era of AI hype rewarding vague AI mentions is described as 'officially over' — investors want revenue receipts. A broad beat could revive Nasdaq-100 momentum; a broad miss would likely accelerate the rotation already underway into value and defensives.",
+      "summary": "Heavy earnings week ahead (July 21-24): Alphabet and Tesla report July 22; Intel July 24. Meta July 29, Apple/Amazon July 30. These will drive tech/Nasdaq direction into month-end alongside the FOMC.",
+      "sources": [
+        {"title": "Earnings Calendar and Analysis for This Week (July 20-24)", "url": "https://www.kiplinger.com/investing/stocks/17494/next-week-earnings-calendar-stocks"}
+      ]
+    },
+    {
+      "ticker": "TQQQ",
+      "category": "news",
+      "summary": "ProShares UltraPro QQQ (3x Nasdaq-100) had a rough week: QQQ fell ~1.64% on July 16 alone as chip weakness dragged the index, and the Nasdaq lost ~2.9% for the week — TQQQ's 3x daily reset amplifies both the drawdown and the volatility drag.",
+      "detail": "TQQQ AUM ~$37.3B, YTD roughly +39% through mid-July, delivering ~1.9x QQQ. Big test into Alphabet (7/22), Meta (7/29), Apple/Amazon (7/30) — earnings-driven reversals in either direction will be magnified.",
+      "sentiment": "bearish",
+      "sources": [
+        {"title": "S&P 500 closes lower, Nasdaq falls more than 1% as chip stocks suffer", "url": "https://www.cnbc.com/2026/07/16/stock-market-today-live-updates.html"},
+        {"title": "10 Best Leveraged ETFs for 2026: TQQQ, SOXL & Risk Guide", "url": "https://investsnips.com/best-leveraged-etfs/"}
+      ]
+    },
+    {
+      "ticker": "SQQQ",
+      "category": "news",
+      "summary": "ProShares UltraPro Short QQQ (-3x Nasdaq-100) benefited from the Nasdaq's ~2.9% weekly decline as chip/AI stocks broke down. Underlying driver (Moonshot Kimi K3 shock, hyperscaler capex fears) is fresh and unresolved.",
+      "detail": "SQQQ's fortunes hinge inversely on QQQ. A dovish CPI plus big-tech earnings starting 7/22 create two-sided risk — if Alphabet/Apple/Amazon reassure on AI capex, SQQQ's gains reverse hard given the 3x daily reset.",
+      "sentiment": "bullish",
+      "sources": [
+        {"title": "Stock market news for July 16, 2026", "url": "https://www.cnbc.com/2026/07/15/stock-market-today-live-updates.html"},
+        {"title": "Why Did Nvidia Stock Sink Today?", "url": "https://www.fool.com/investing/2026/07/17/why-did-nvidia-stock-sink-today/"}
+      ]
+    },
+    {
+      "ticker": "SOXL",
+      "category": "news",
+      "summary": "Direxion Daily Semiconductor Bull 3x had a brutal week: SOXX fell 4.5% on July 17 alone and the PHLX Semi Index (SOX) dropped 3% on July 16, meaning SOXL absorbed multiples of that. Memory names (Micron -4.8%, WDC/STX -7.3% each) led losses.",
+      "detail": "Underlying selloff catalysts: (1) Moonshot Kimi K3 launch reviving 'DeepSeek shock' concerns about compute demand, (2) TSMC raised 2026 capex guide to $60-64B from $52-56B (viewed as demand caution), (3) Apollo's Torsten Sløk flagged hyperscaler capex/free-cash-flow timeline mismatch. Volatility drag is punishing here.",
+      "sentiment": "bearish",
+      "sources": [
+        {"title": "AMD Falls 5%, Intel Drops 4%, NVIDIA Slides 3% Before Recovering as Rotation Hits Semiconductor Stocks", "url": "https://247wallst.com/investing/2026/07/17/amd-falls-5-intel-drops-4-nvidia-slides-3-before-recovering-as-rotation-hits-semiconductor-stocks/"},
+        {"title": "AI Chip Stocks Plunge: Valuation Concerns Shake Semiconductor Sector July 2026", "url": "https://intellectia.ai/blog/ai-chip-stocks-valuation-concerns-july-2026"}
+      ]
+    },
+    {
+      "ticker": "SOXS",
+      "category": "news",
+      "summary": "Direxion Daily Semiconductor Bear 3x was the mirror-image beneficiary of the chip rout, likely up sharply on the week as SOXX fell 4.5% July 17 and semis are down materially since late June. Underlying thesis (AI capex sustainability) is unresolved but fragile.",
+      "detail": "Two-sided risk into Intel earnings 7/24 and NVDA's late-August report. Any hyperscaler reassurance during Alphabet/Meta/Amazon calls would trigger a violent semi rebound, and SOXS's -3x daily reset means giveback would be steep.",
+      "sentiment": "bullish",
+      "sources": [
+        {"title": "Semiconductor Selloff Deepens As AI Spending Fears Hit Intel", "url": "https://www.forbes.com/sites/petercohan/2026/07/08/intel-stock-down-21-inside-the-july-2026-semiconductor-selloff/"},
+        {"title": "Tech stocks lead steep global selloff as investors lose faith in AI chip trade", "url": "https://fortune.com/2026/07/17/tech-stocks-global-selloff-as-investors-ai-semiconductor-chips/"}
+      ]
+    },
+    {
+      "ticker": "UPRO",
+      "category": "news",
+      "summary": "ProShares UltraPro S&P 500 (3x) had a modestly negative week — S&P fell ~1.5% — but the S&P held up much better than the Nasdaq due to defensive-sector strength (energy, healthcare, staples, utilities) offsetting tech weakness.",
+      "detail": "Sector composition is the reason S&P held better than QQQ this week. UPRO's near-term outlook is heavily tied to whether the tech component stabilizes into Alphabet/Meta/Apple earnings and the July 29 FOMC.",
       "sentiment": "mixed",
       "sources": [
-        {"title": "Big Tech's $16 Trillion Earnings Week Is Make-Or-Break for Rally | Yahoo Finance", "url": "https://finance.yahoo.com/news/big-tech-16-trillion-earnings-130000600.html"},
-        {"title": "Big tech earnings outlook: Wall Street demands receipts on $700B AI spree | Invezz", "url": "https://invezz.com/nz/news/2026/07/18/big-tech-earnings-outlook-wall-street-demands-receipts-on-dollar700b-ai-spree/"},
-        {"title": "Earnings Superweek: What to Expect From Mega-Cap Tech Titans | Investing.com", "url": "https://www.investing.com/analysis/earnings-superweek-what-to-expect-from-megacap-tech-titans-200679106"},
-        {"title": "Tech test: Alphabet and Tesla's earnings and the investing week ahead | Finimize", "url": "https://finimize.com/content/tech-test-alphabet-and-teslas-earnings-and-the-investing-week-ahead"}
+        {"title": "US Sector Performance Analysis: Energy Surges as Investors Rotate Toward Defensive and Value-Oriented Sectors", "url": "https://kalkine.com/news/premium/us-sector-performance-analysis-energy-surges-as-investors-rotate-toward-defensive-and-value-oriented-sectors"},
+        {"title": "Stock market news for July 14, 2026", "url": "https://www.cnbc.com/2026/07/13/stock-market-today-live-updates.html"}
+      ]
+    },
+    {
+      "ticker": "XLE",
+      "category": "catalyst",
+      "summary": "Energy sector ETF up 21.6% YTD 2026; oil majors Exxon/Chevron (~42% of fund) rallying with Brent ~$85.92 (one-month high) on Strait of Hormuz disruption. XLE trading near $57.49 vs 52-week range $42-$63.",
+      "sentiment": "bullish",
+      "sources": [
+        {"title": "Energy ETF XLE Soars 21.6% in 2026 as Investors Bet on Oil Majors' Resilience", "url": "https://finance.biggo.com/news/4b7Ib5wByH9TLH6978yE"},
+        {"title": "Oil prices hit 1-month high as US-Iran attacks dim Strait of Hormuz outlook", "url": "https://www.aljazeera.com/economy/2026/7/14/oil-hits-1-month-high-as-us-iran-fighting-clouds-strait-of-hormuz-outlook"}
+      ]
+    },
+    {
+      "ticker": "XBI",
+      "category": "research",
+      "summary": "SPDR S&P Biotech ETF up ~17% in the past month and ~28% YTD, ~89% trailing-12-month. M&A wave driven by $280B pharma patent cliff by 2028 plus positive clinical readouts. Cramer called biotech the hottest group in the market.",
+      "detail": "Some caution warranted — a lot of good news is now priced in and pullbacks are expected given the magnitude of the run. Deal count ~201 transactions/$106B YTD in 2026.",
+      "sentiment": "bullish",
+      "sources": [
+        {"title": "This ETF Is Up Nearly 17% in a Month and Doesn't Own a Single Share of Nvidia", "url": "https://247wallst.com/investing/etf/2026/07/06/this-etf-is-up-nearly-17-in-a-month-and-doesnt-own-a-single-share-of-nvidia/"},
+        {"title": "Biotech ETFs Gain Momentum via AI Drug Discovery & Surging M&A", "url": "https://www.etftrends.com/thematic-investing-content-hub/biotech-etfs-gain-momentum-ai-drug-discovery-surging-ma/"}
+      ]
+    },
+    {
+      "ticker": "IWM",
+      "category": "research",
+      "summary": "iShares Russell 2000 ETF up ~20% YTD, on pace for its best year since 2003 and outperforming S&P (+11%) and Mag-7 (+4%). Rotation driven by lagged Fed rate-cut benefit on floating-rate small-cap debt and a 30% forward P/E discount to large caps.",
+      "sentiment": "bullish",
+      "sources": [
+        {"title": "The Russell 2000 Is Having Its Best Year in 23 Years. Here's Why Small-Caps Are Winning Again", "url": "https://247wallst.com/investing/2026/07/16/the-russell-2000-is-having-its-best-year-in-23-years-heres-why-small-caps-are-winning-again/"},
+        {"title": "Small Caps Are Beating the S&P 500 by the Widest Margin Since 2003", "url": "https://247wallst.com/investing/etf/2026/07/16/small-caps-are-beating-the-sp-500-by-the-widest-margin-since-2003-these-etfs-let-you-ride-the-rally/"}
+      ]
+    },
+    {
+      "ticker": "XLV",
+      "category": "catalyst",
+      "summary": "Health Care Select Sector SPDR jumped ~2% on July 16 as top holding UnitedHealth posted Q2 EPS of $6.38 vs $4.90 expected and raised 2026 guidance to $19.50-$20 EPS. Broader defensive rotation adds tailwind.",
+      "sentiment": "bullish",
+      "sources": [
+        {"title": "UnitedHealth Rally Boosts Healthcare ETFs Despite Medicare Losses", "url": "https://www.benzinga.com/etfs/sector-etfs/26/07/60506630/unitedhealth-rally-sparks-bullish-case-for-healthcare-etfs-despite-medicare-advantage-losses"},
+        {"title": "UnitedHealth stock jumps 6% after earnings beat raises 2026 profit forecast", "url": "https://invezz.com/news/2026/07/16/unitedhealth-stock-jumps-6-after-earnings-beat-raised-2026-profit-forecast/"}
+      ]
+    },
+    {
+      "ticker": "IBIT",
+      "category": "catalyst",
+      "summary": "BlackRock spot Bitcoin ETF: BTC cleared $65k on July 18 (~+8% on the week). US spot Bitcoin ETFs pulled ~$1.2B over seven days, with IBIT accounting for nearly half. Institutional flows, not retail hype, are the driver.",
+      "detail": "Combined US spot BTC ETF AUM ~$77.7B / 1.21M BTC. Research cited by press estimates ETF flows now drive ~45% of weekly BTC price moves. July 15 CPI cooling also helped risk-on sentiment.",
+      "sentiment": "bullish",
+      "sources": [
+        {"title": "Bitcoin Clears $65,000 as Institutional ETF Inflows Drive Rally", "url": "https://cryptorank.io/news/feed/12f32-bitcoin-clears-65000-as-institutional-etf-inflows-drive-rally"},
+        {"title": "BREAKING: BlackRock Bitcoin ETF (IBIT) Records First Inflow Of $209M After Weeks", "url": "https://finance.yahoo.com/markets/crypto/articles/breaking-blackrock-bitcoin-etf-ibit-051616345.html"}
+      ]
+    },
+    {
+      "ticker": "GDX",
+      "category": "research",
+      "summary": "VanEck Gold Miners ETF down ~12% YTD 2026 after gold corrected 28% from January record, but MACD turned positive on July 6 and unusual put volume this week (232k puts, 11x avg) suggests capitulation-style positioning. Central bank gold buying remains robust.",
+      "detail": "89% of central banks expect gold reserves to grow over next 12 months per WGC. China's PBoC bought 14.93 tonnes in June — 20th straight month. GDX/miners historically show 20-30% earnings leverage per 10% gold move.",
+      "sentiment": "mixed",
+      "sources": [
+        {"title": "Gold Price Outlook July 2026: The Price Fell. Case Intact.", "url": "https://goldsilver.com/industry-news/article/gold-price-outlook-july-2026/"},
+        {"title": "Today's Stock Options Market Update | Charles Schwab", "url": "https://www.schwab.com/learn/story/todays-options-market-update"}
+      ]
+    },
+    {
+      "ticker": "LMT",
+      "category": "research",
+      "summary": "Lockheed Martin's MACD turned positive July 1 and stock crossed above 50-day MA on July 10 (momentum indicator crossed 0 on July 2). Iran tensions and durable defense spending (FY27 DoD budget $756.8B) support the fundamental backdrop.",
+      "sentiment": "bullish",
+      "sources": [
+        {"title": "Top 3 Defense Stocks for 2026: RTX (RTX), Lockheed Martin (LMT), and AeroVironment (AVAV) Analysis", "url": "https://blockonomi.com/top-3-defense-stocks-for-2026-rtx-rtx-lockheed-martin-lmt-and-aerovironment-avav-analysis/"},
+        {"title": "3 Resilient Defense Stocks to Buy in July", "url": "https://247wallst.com/investing/2026/07/04/3-resilient-defense-stocks-to-buy-in-july/"}
+      ]
+    },
+    {
+      "ticker": "XLU",
+      "category": "research",
+      "summary": "Utilities Select Sector SPDR trading around $45.41, above 20d/50d/200d MAs. Defensive rotation tailwind plus AI-data-center power demand theme via top holdings Constellation Energy (CEG) and Vistra (VST). Held its ground during the July drawdown.",
+      "sentiment": "bullish",
+      "sources": [
+        {"title": "When The Market Dropped, XLU ETF Held Its Ground", "url": "https://www.trefis.com/stock/xlu/articles-v3/606841/when-the-market-dropped-xlu-etf-held-its-ground/2026-07-13"},
+        {"title": "XLU vs. VPU: Which Utilities ETF Best Powers the AI Data-Center Boom?", "url": "https://247wallst.com/investing/etf/2026/07/08/xlu-vs-vpu-which-utilities-etf-best-powers-the-ai-data-center-boom/"}
       ]
     }
   ]
