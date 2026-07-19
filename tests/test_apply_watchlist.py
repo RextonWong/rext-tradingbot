@@ -9,7 +9,16 @@ delisted, or illiquid ticker must never reach the live watchlist.
 import json
 from decimal import Decimal
 
+import pytest
+
 from research.apply_watchlist import apply_watchlist
+
+
+@pytest.fixture(autouse=True)
+def _no_real_sleeps(monkeypatch):
+    # apply_watchlist paces/retries against the real Webull API with real
+    # time.sleep() calls -- stub it out so tests stay fast.
+    monkeypatch.setattr("research.apply_watchlist.time.sleep", lambda seconds: None)
 
 
 class _FakeCursor:
@@ -235,3 +244,53 @@ def test_live_run_updates_watchlist(tmp_path):
     updates = [(sql, params) for sql, params in cur.executed if sql.startswith("UPDATE")]
     assert len(updates) == 1
     assert updates[0][1] == ("NVDA",)
+
+
+def test_rate_limited_candidate_is_retried_not_rejected(tmp_path):
+    # Regression: the first real run (2026-07-19) wrongly rejected 3 of 8
+    # candidates as "not tradable" when Webull was just rate-limiting rapid
+    # back-to-back per-candidate calls (HTTP 429). A throttled call must
+    # eventually succeed via retry, not be scored like a bad ticker.
+    path = _write_candidates(tmp_path, [{"ticker": "NVDA", "rationale": "x", "confidence": 0.8}])
+    cur = _cursor(watchlist="", cap=8)
+    calls = {"n": 0}
+
+    def flaky_quotes(tickers):
+        calls["n"] += 1
+        if calls["n"] < 3:
+            raise RuntimeError("HTTP Status: 429, Code: TOO_MANY_REQUESTS, Msg: Too many requests")
+        return {t: {} for t in tickers}
+
+    diff = apply_watchlist(
+        cur, path, quotes_fn=flaky_quotes, bars_fn=_bars_fn({"NVDA": _liquid_bars()}), dry_run=True,
+    )
+
+    assert "NVDA" in diff["watchlist"]
+    assert calls["n"] == 3  # failed twice, succeeded on the third attempt
+
+
+def test_non_rate_limit_error_is_not_retried(tmp_path):
+    path = _write_candidates(tmp_path, [{"ticker": "FAKE", "rationale": "x", "confidence": 0.8}])
+    cur = _cursor(watchlist="", cap=8)
+    calls = {"n": 0}
+
+    def always_invalid_symbol(tickers):
+        calls["n"] += 1
+        raise RuntimeError("HTTP Status: 417, Code: INVALID_SYMBOL, Msg: The symbol does not exist.")
+
+    diff = apply_watchlist(cur, path, quotes_fn=always_invalid_symbol, bars_fn=_bars_fn({}), dry_run=True)
+
+    assert diff["skipped"] is True
+    assert calls["n"] == 1  # no retry for a genuine rejection
+
+
+def test_exhausted_retries_on_persistent_rate_limit_drops_candidate(tmp_path):
+    path = _write_candidates(tmp_path, [{"ticker": "NVDA", "rationale": "x", "confidence": 0.8}])
+    cur = _cursor(watchlist="", cap=8)
+
+    def always_rate_limited(tickers):
+        raise RuntimeError("HTTP Status: 429, Code: TOO_MANY_REQUESTS, Msg: Too many requests")
+
+    diff = apply_watchlist(cur, path, quotes_fn=always_rate_limited, bars_fn=_bars_fn({}), dry_run=True)
+
+    assert diff["skipped"] is True  # persistent 429s still end up dropping the candidate, just after retrying

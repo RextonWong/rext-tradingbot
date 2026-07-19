@@ -28,6 +28,7 @@ import argparse
 import json
 import os
 import sys
+import time
 from decimal import Decimal
 
 PROJECT_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -48,6 +49,35 @@ CANDIDATES_PATH = os.path.join(PROJECT_ROOT, "research", "watchlist_candidates.j
 MIN_AVG_DOLLAR_VOLUME = 1_000_000.0  # below this, a name isn't practically tradable on a small account
 LIQUIDITY_LOOKBACK_BARS = 30
 
+# A candidate list means several back-to-back per-ticker quote+bars calls,
+# unlike the old fixed 5-name watchlist. Webull's real rate limit was hit on
+# the first live run (2026-07-19): 3 of 8 candidates came back HTTP 429 and
+# were wrongly treated as "doesn't exist" before this existed. A throttled
+# request must never be scored the same as a genuinely untradable ticker.
+RATE_LIMIT_RETRIES = 3
+RATE_LIMIT_BACKOFF_SECONDS = 3.0
+INTER_CANDIDATE_DELAY_SECONDS = 1.0
+
+
+def _is_rate_limited(exc: Exception) -> bool:
+    text = str(exc)
+    return "429" in text or "TOO_MANY_REQUESTS" in text
+
+
+def _call_with_retry(fn, *args, **kwargs):
+    last_exc = None
+    for attempt in range(RATE_LIMIT_RETRIES + 1):
+        try:
+            return fn(*args, **kwargs)
+        except Exception as exc:
+            if not _is_rate_limited(exc):
+                raise
+            last_exc = exc
+            if attempt < RATE_LIMIT_RETRIES:
+                print(f"[apply_watchlist] rate-limited, retrying in {RATE_LIMIT_BACKOFF_SECONDS * (attempt + 1):.0f}s...")
+                time.sleep(RATE_LIMIT_BACKOFF_SECONDS * (attempt + 1))
+    raise last_exc
+
 
 def _load_candidates(path: str) -> list[dict]:
     with open(path, "r", encoding="utf-8") as f:
@@ -57,16 +87,17 @@ def _load_candidates(path: str) -> list[dict]:
 def _is_tradable(ticker: str, quotes_fn, bars_fn) -> bool:
     """Live quote + liquidity + data-sanity gate for one candidate. Any
     failure (network, missing data, thin liquidity, implausible gap) means
-    "no", never raises.
+    "no", never raises -- except a rate-limit, which retries instead of
+    counting against the ticker.
     """
     try:
-        quotes_fn([ticker])
+        _call_with_retry(quotes_fn, [ticker])
     except Exception as exc:
         print(f"[apply_watchlist] {ticker}: not tradable (quote fetch failed: {exc})")
         return False
 
     try:
-        bars = bars_fn([ticker], LIQUIDITY_LOOKBACK_BARS).get(ticker) or []
+        bars = _call_with_retry(bars_fn, [ticker], LIQUIDITY_LOOKBACK_BARS).get(ticker) or []
     except Exception as exc:
         print(f"[apply_watchlist] {ticker}: rejected (bars fetch failed: {exc})")
         return False
@@ -125,7 +156,12 @@ def apply_watchlist(cur, candidates_path=CANDIDATES_PATH, quotes_fn=get_quotes,
             raw_candidates.append((ticker, confidence))
     raw_candidates.sort(key=lambda tc: tc[1], reverse=True)
 
-    validated = [t for t, _ in raw_candidates if _is_tradable(t, quotes_fn, bars_fn)]
+    validated = []
+    for i, (ticker, _) in enumerate(raw_candidates):
+        if i > 0:
+            time.sleep(INTER_CANDIDATE_DELAY_SECONDS)  # spread out the API calls, don't trip the rate limit at all
+        if _is_tradable(ticker, quotes_fn, bars_fn):
+            validated.append(ticker)
     new_picks = validated[:cap]
 
     if not new_picks:

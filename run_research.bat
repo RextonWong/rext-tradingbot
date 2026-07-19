@@ -6,22 +6,22 @@ REM opportunities AND research the tickers that matter this week, writing
 REM watchlist_candidates.json and market_memory.json. apply_watchlist.py
 REM (trusted code, not the agent) validates candidates against LIVE
 REM tradability/liquidity data and updates bot_settings.watchlist directly
-REM — takes effect on the autopilot's very next scan cycle, no restart
+REM - takes effect on the autopilot's very next scan cycle, no restart
 REM needed. pull_memory.py, called at every autopilot startup, separately
 REM ingests market_memory.json into the market_memory DB table.
 REM
-REM SAFETY DESIGN (see CLAUDE.md) — carried forward from the original
+REM SAFETY DESIGN (see CLAUDE.md) - carried forward from the original
 REM research pipeline, same reasoning applies to the now-unrestricted
 REM screening step:
 REM 1. This account's global Claude Code settings were found to auto-run
 REM    Bash commands not on an --allowedTools allowlist in headless mode.
 REM    --tools (the loaded tool SET, not the approval layer) was verified
 REM    to be a hard boundary instead: the agent below only ever has
-REM    WebSearch/WebFetch/Write loaded — no Bash, no Read, no Edit — with
+REM    WebSearch/WebFetch/Write loaded - no Bash, no Read, no Edit - with
 REM    --strict-mcp-config so none of this account's other MCP connectors
 REM    (Gmail/Drive/Sellabot/etc.) load either.
 REM 2. --tools restricts WHICH tools exist, not WHICH FILES Write can
-REM    touch — so the agent runs with its cwd pointed at a fresh, empty
+REM    touch - so the agent runs with its cwd pointed at a fresh, empty
 REM    scratch directory (SANDBOX below), never the real repo. Even in the
 REM    worst case it can only ever produce files in a throwaway folder; it
 REM    never has the -ABILITY- to reach .env, autopilot.py, or git,
@@ -31,7 +31,7 @@ REM complete unattended (acceptEdits covers Write but still blocks
 REM WebSearch/WebFetch pending an approval nobody is present to give).
 REM The watchlist/cap lookup, both JSON validations, the git commit/push,
 REM and the live tradability re-check all happen here, in trusted code the
-REM agent never touches — same "AI proposes, code disposes" split as
+REM agent never touches - same "AI proposes, code disposes" split as
 REM risk/checks.py. Nothing gets committed unless it validates; nothing
 REM gets applied to the real watchlist unless it re-validates live.
 REM No `pause` at the end: nobody is there to dismiss it.
