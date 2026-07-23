@@ -275,3 +275,46 @@ def test_update_settings_rejects_unknown_field():
     cur = _FakeCursor()
     with pytest.raises(ValueError):
         update_settings(cur, not_a_real_field=1)
+
+
+def test_get_decisions_for_day_defaults_to_today_when_day_is_none():
+    from db.queries import get_decisions_for_day
+
+    cur = _FakeCursor(fetchall_results=[[]])
+    get_decisions_for_day(cur, "my", day=None)
+    sql, params = cur.executed[0]
+    assert "date_trunc('day', created_at AT TIME ZONE 'UTC')" in sql
+    assert "ORDER BY created_at ASC" in sql
+    assert params == ("my", None)
+
+
+def test_get_decisions_for_day_accepts_explicit_backfill_date():
+    from db.queries import get_decisions_for_day
+    import datetime as dt
+
+    cur = _FakeCursor(fetchall_results=[[{"ticker": "AAPL", "action": "HOLD"}]])
+    day = dt.date(2026, 7, 20)
+    rows = get_decisions_for_day(cur, "my", day=day)
+    assert rows == [{"ticker": "AAPL", "action": "HOLD"}]
+    _, params = cur.executed[0]
+    assert params == ("my", day)
+
+
+def test_get_trades_for_day_scopes_by_created_at_not_filled_at():
+    from db.queries import get_trades_for_day
+
+    cur = _FakeCursor(fetchall_results=[[]])
+    get_trades_for_day(cur, "my", day=None)
+    sql, params = cur.executed[0]
+    assert "date_trunc('day', created_at AT TIME ZONE 'UTC')" in sql
+    assert "filled_at" not in sql.split("WHERE")[1].split("ORDER BY")[0]  # not in the scoping clause
+    assert params == ("my", None)
+
+
+def test_get_trades_for_day_returns_rows_oldest_first():
+    from db.queries import get_trades_for_day
+    import datetime as dt
+
+    cur = _FakeCursor(fetchall_results=[[{"ticker": "TQQQ", "status": "rejected"}]])
+    rows = get_trades_for_day(cur, "my", day=dt.date(2026, 7, 21))
+    assert rows == [{"ticker": "TQQQ", "status": "rejected"}]

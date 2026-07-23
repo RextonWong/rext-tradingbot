@@ -482,6 +482,119 @@ injection guardrail was extended to also cover pump-and-dump-style
 manipulation nudges from untrusted fetched content. An empty candidate
 list is explicitly valid ("no attractive setup this week").
 
+## Daily Telegram report + self-reflection feedback loop (2026-07-24)
+Every morning after a live session, a Telegram report covers that day's
+trades, realized P&L, the reasoning behind it (what went right/wrong,
+grounded in the actual decision reasoning from that day), and a short
+self-reflection — and that reflection feeds back into the bot's own future
+decisions, not just the owner's inbox.
+
+**The feedback loop needed zero new plumbing.** `market_memory.category`
+is free TEXT (no CHECK constraint), and `autopilot.build_market_data()`
+already surfaces every `category='macro'` (`ticker IS NULL`) row from
+`get_latest_macro_memory()` into every ticker's decision prompt on every
+future scan — this is the same channel Phase 1/2's weekly research notes
+already write into. `daily_report.py` just writes a second kind of note
+into it each morning (`category='reflection'`), and it's automatically
+read back in.
+
+**Why this is a separate script/task, not part of `autopilot.py`**:
+`RextTradingBot-Stop` force-kills the autopilot process (`taskkill /F`) at
+4:15am — a force-kill means no on-exit hook is reliable, so the report
+can't be generated from inside the session it's reporting on. New
+Scheduled Task `RextTradingBot-DailyReport`, Tue-Sat 4:30am local (15 min
+after Stop, exact same day-of-week list — Stop always ends the session
+that *started* the preceding weekday evening, so its day list is exactly
+"the morning after a live session"). No Docker/Postgres wait loop needed
+in `run_daily_report.bat` unlike the other scheduled scripts — the DB
+stays up between sessions in this project's local-first deployment model;
+`daily_report.py`'s own try/except around the DB connection is the safety
+net if that's ever wrong, producing a distinct "DB unreachable" Telegram
+message rather than crashing silently.
+
+**"AI proposes, code disposes" applies here too — every fact the LLM sees
+is computed in Python first, never inferred by the model:**
+- **Session classification** (`daily_report.classify_session`): zero
+  decisions logged for a day is ambiguous on its own — could mean the
+  process never ran (Docker down, laptop asleep — both hit this exact
+  account this week), or it ran fine but every quote was stale all night,
+  or it was `paused`. A pure function resolves `"ran"` /
+  `"ran_zero_decisions"` (heartbeat present, no decisions) /
+  `"no_session"` from `autopilot_status` before the LLM ever sees the
+  data, and the prompt explicitly tells it to treat that field as ground
+  truth, never second-guess it. Zero-trades days are a first-class
+  expected outcome, not an error — same philosophy as HOLDs/vetoes being
+  meaningful signal everywhere else in this codebase.
+- **Headline P/L number**: `SUM(trades.realized_pnl)` for the day,
+  computed in Python from a new day-scoped query
+  (`db.queries.get_trades_for_day`), not derived from `equity_snapshots`.
+  `equity_snapshots` mixes market-move noise on held positions with
+  actual trading P/L, and gets written by dashboard views too (not just
+  the autopilot loop), so "first snapshot of the UTC day" isn't reliably
+  "session start." Unrealized P&L on remaining open positions is reported
+  separately as context (best-effort, via `execution.trade_client.get_balance_summary`'s
+  `total_unrealized_profit_loss` — Webull-authoritative, one call,
+  degrades to omitted rather than fabricated if it fails), never folded
+  into the headline number.
+- `market_memory.sentiment` is deliberately left `None` on reflection
+  rows. Everywhere else that field grades market direction
+  (`macro`/`research`/`news`); reusing it to grade the bot's own process
+  risked a future scan misreading `reflection [bearish]` as a market call.
+
+**Structured output** (`engine/schema.py`'s `DailyReportOutput`, generated
+by `engine/daily_report.py` — same `gemini-3.1-flash-lite` +
+`response_schema` + 3-attempt retry-on-malformed-JSON shape as
+`engine/decision_engine.py`) has three genuinely separate fields, not one
+blob reused three ways: `telegram_message` (full report, phone-formatted,
+~3500 char budget, hard-truncated to 4000 in code as defense-in-depth
+beyond the prompt instruction since Telegram's real limit is 4096 and
+LLMs don't always obey length instructions exactly), `memory_summary`
+(1-2 dense sentences — the *only* part shown to the decision engine on
+future days, so the prompt demands it name a specific pattern/mistake,
+not a platitude), `memory_detail` (fuller reflection, dashboard-only,
+genuinely more detailed than the Telegram version).
+
+**Failure handling, matching this codebase's established "never go
+silent" pattern** (`pull_memory.py` never blocking trading on a broken
+research file; `apply_watchlist.py`'s explicit "skipped" branch rather
+than silent no-op): if report generation itself fails (Gemini
+quota/malformed after retries, unexpected exception), a pure
+`format_fallback_message()` — built only from whatever raw data was
+already fetched — gets sent to Telegram instead, and `market_memory` is
+never written in that path (a malformed/absent reflection is worse than
+none, same principle as `validate_memory.py` never committing malformed
+research output). If the DB itself was unreachable before any data could
+be fetched, a distinct bare message goes out instead, mirroring the
+research pipeline's already-established pattern of different messages for
+different failure points because the recovery action differs.
+
+**Console-print encoding guard**: `daily_report.py`'s `_ascii_safe()`
+wraps any console/log print of LLM-generated or fallback text. This exact
+bug class already hit this codebase twice this week (em-dash in a `.bat`
+REM comment corrupting cmd.exe's parser under the active codepage;
+em-dash in an `apply_watchlist.py` print corrupting the console the same
+way) and LLM-authored text is meaningfully more likely to contain
+em-dashes/curly quotes than hand-written code. Telegram and the
+`market_memory` write keep full UTF-8 — only the console/log print needs
+the guard.
+
+**Not changed, deliberately**: `get_latest_macro_memory` (no row cap,
+only a 14-day age cutoff) is left untouched for v1. Daily reflection rows
+will accumulate up to ~14 of them and get replayed into every ticker's
+prompt on every scan cycle (default every 10 min) — a real, if modest,
+prompt-length/cost trend. Revisit with a row-count cap if it becomes an
+actual problem rather than pre-optimizing now — matches this project's
+established pattern of shipping the simple version first.
+
+Created only after manual review: `python daily_report.py --dry-run
+--date <a real day with trades>` against real history, then a real
+(non-dry-run) run reviewed by the owner (Telegram formatting on an actual
+phone, the `market_memory` row landing as expected) — same "prove it
+clean before automating" bar as the research pipeline and the dynamic
+watchlist, even though this feature never risks capital directly, because
+it does feed real future trading context once it writes into
+`market_memory`.
+
 ## Current phase
 Live (production, region "my") trading API confirmed working 2026-07-05 via
 a read-only probe: token flow OK (first token takes ~2 min to activate,

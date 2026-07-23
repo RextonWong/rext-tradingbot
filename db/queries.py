@@ -48,6 +48,41 @@ def get_recent_trades(cur, env, limit=20):
     return cur.fetchall()
 
 
+def get_decisions_for_day(cur, env, day=None):
+    """All decisions (including HOLD/vetoed/failed) on the given UTC
+    calendar day, oldest first — day=None means today (UTC). Unlike
+    get_recent_decisions (most-recent-N), this is a full day's audit trail
+    for the daily report, so the reflection sees everything that happened,
+    not just a tail window.
+    """
+    cur.execute(
+        "SELECT created_at, ticker, action, status, proposed_size, approved_size, "
+        "confidence, risk_veto_reason, reasoning FROM decisions WHERE env = %s "
+        "AND date_trunc('day', created_at AT TIME ZONE 'UTC') = "
+        "COALESCE(%s, date_trunc('day', now() AT TIME ZONE 'UTC')) "
+        "ORDER BY created_at ASC",
+        (env, day),
+    )
+    return cur.fetchall()
+
+
+def get_trades_for_day(cur, env, day=None):
+    """All trade attempts (any status - filled, rejected, cancelled) on the
+    given UTC calendar day, oldest first. Scoped by created_at (not
+    filled_at) so a rejected order still shows up for the report to
+    reflect on, even though it never got a filled_at.
+    """
+    cur.execute(
+        "SELECT created_at, filled_at, ticker, side, quantity, price, status, realized_pnl "
+        "FROM trades WHERE env = %s "
+        "AND date_trunc('day', created_at AT TIME ZONE 'UTC') = "
+        "COALESCE(%s, date_trunc('day', now() AT TIME ZONE 'UTC')) "
+        "ORDER BY created_at ASC",
+        (env, day),
+    )
+    return cur.fetchall()
+
+
 def get_realized_pnl(cur, env):
     cur.execute("SELECT COALESCE(SUM(realized_pnl), 0) AS total FROM positions WHERE env = %s", (env,))
     return cur.fetchone()["total"]
