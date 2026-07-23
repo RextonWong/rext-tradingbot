@@ -58,6 +58,13 @@ STATUS = {
     "vetoed": ("critical", "#d03b3b", "✕"),
     "failed": ("critical", "#d03b3b", "✕"),
 }
+TRADE_STATUS = {
+    "filled": ("good", "#0ca30c", "✓"),
+    "partial": ("warning", "#c98500", "△"),
+    "submitted": ("warning", "#c98500", "…"),
+    "cancelled": ("muted", "#898781", "–"),
+    "rejected": ("critical", "#d03b3b", "✕"),
+}
 
 st.set_page_config(page_title="Rext TradingBot", layout="wide")
 
@@ -114,6 +121,7 @@ def load_data(env):
         return {
             "positions": get_positions(cur, env),
             "decisions": get_recent_decisions(cur, env, 50),
+            "trades": get_recent_trades(cur, env, 50),
             "realized_pnl": get_realized_pnl(cur, env),
             "cash_flow": get_cash_flow_history(cur, env),
             "equity_history": get_equity_history(cur, env, 7),
@@ -353,11 +361,12 @@ except Exception as exc:  # noqa: BLE001 — dashboard should degrade, not crash
 
 if db_error:
     st.warning(f"Database not reachable ({env}): {db_error}\n\nShowing an empty dashboard until Postgres is up.")
-    data = {"positions": [], "decisions": [], "realized_pnl": 0, "cash_flow": [],
+    data = {"positions": [], "decisions": [], "trades": [], "realized_pnl": 0, "cash_flow": [],
             "equity_history": [], "day_baseline": None, "latest_snapshot": None, "memory": []}
 
 positions = data["positions"]
 decisions = data["decisions"]
+trades = data["trades"]
 cash_flow = data["cash_flow"]
 
 # --- Account value (live) + day P/L ------------------------------------------
@@ -448,6 +457,29 @@ if positions:
     st.dataframe(pd.DataFrame(positions), use_container_width=True, hide_index=True)
 else:
     st.info(f"No open positions ({env}).")
+
+# --- Trades table --------------------------------------------------------------
+st.subheader("Recent trades")
+if trades:
+    tdf = pd.DataFrame(trades)
+    for col in ("quantity", "price", "realized_pnl"):
+        tdf[col] = tdf[col].apply(lambda v: float(v) if v is not None else None)  # Decimal -> float for display
+    tdf["status"] = tdf["status"].apply(lambda s: f"{TRADE_STATUS.get(s, (None, None, ''))[2]} {s}")
+
+    def _trade_status_color(row):
+        raw_status = row["status"].split(" ", 1)[-1]
+        _, color, _ = TRADE_STATUS.get(raw_status, (None, MUTED, ""))
+        return [f"color: {color}" if col == "status" else "" for col in row.index]
+
+    st.dataframe(
+        tdf.style.apply(_trade_status_color, axis=1).format({
+            "quantity": "{:.4f}", "price": "${:.2f}",
+            "realized_pnl": lambda v: f"${v:+.2f}" if v is not None else "",
+        }),
+        use_container_width=True, hide_index=True,
+    )
+else:
+    st.info(f"No trades yet ({env}).")
 
 # --- Decisions table ---------------------------------------------------------
 st.subheader("Recent decisions")
