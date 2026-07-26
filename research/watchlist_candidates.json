@@ -1,45 +1,35 @@
 {
-  "generated_at": "2026-07-19T12:00:00Z",
+  "generated_at": "2026-07-26T12:00:00Z",
   "candidates": [
     {
-      "ticker": "XLE",
-      "rationale": "Energy Select Sector SPDR is the clearest sector breakout of the week: +21.6% YTD with fresh momentum from renewed US-Iran hostilities disrupting the Strait of Hormuz and Brent hitting a one-month high near $85. Exxon/Chevron account for ~42% of the fund and are benefiting from crude supply-crunch pricing.",
+      "ticker": "WAB",
+      "rationale": "Wabtec is within 0.4% of its 52-week high after Q2 sales rose 17.5%, adjusted EPS rose 21.6%, backlog expanded sharply, and management raised full-year revenue and adjusted-EPS guidance. The breakout is supported by both freight and transit growth rather than a single narrow product line.",
+      "confidence": 0.88
+    },
+    {
+      "ticker": "CSX",
+      "rationale": "CSX is within 0.8% of its 52-week high after reporting record Q2 revenue, 23% EPS growth, 240 basis points of margin expansion, and broad-based volume growth led by intermodal. The post-earnings move has a clear fundamental confirmation rather than relying on options flow alone.",
+      "confidence": 0.85
+    },
+    {
+      "ticker": "BTSG",
+      "rationale": "BrightSpring is near a 52-week high with a top-tier relative-strength rank, recently entered the S&P MidCap 400, and reports Q2 results on July 31. Recent analyst upgrades and the index addition reinforce momentum, while the earnings event makes this a higher-volatility setup.",
+      "confidence": 0.81
+    },
+    {
+      "ticker": "JPM",
+      "rationale": "JPMorgan is within 0.2% of its 52-week high after Q2 revenue rose 27% and revenue in every business line reached a record; markets revenue grew 35% and investment-banking fees grew 30%. The headline EPS included large gains, but underlying net income still rose 13% after excluding significant items.",
       "confidence": 0.78
     },
     {
-      "ticker": "XBI",
-      "rationale": "SPDR S&P Biotech ETF is up ~17% over the past month on an M&A wave (large pharma facing a $280B patent cliff by 2028) and positive clinical data flow; Cramer called biotech the hottest group in the market this week. Strong trend + industry catalyst.",
+      "ticker": "CTVA",
+      "rationale": "Corteva is within 0.5% of its 52-week high and reports Q2 results after the close on July 30, with recent estimate revisions leaning upward. The pending separation of its seed and crop-protection businesses supplies an additional company-specific catalyst beyond the earnings print.",
+      "confidence": 0.74
+    },
+    {
+      "ticker": "WELL",
+      "rationale": "Welltower is within 0.9% of its 52-week high and reports Q2 results after the close on July 27. Its prior-quarter business update raised 2026 net-income guidance, giving the upcoming report a concrete benchmark for continuation or reassessment.",
       "confidence": 0.72
-    },
-    {
-      "ticker": "IWM",
-      "rationale": "Russell 2000 small caps are on pace for their best year since 2003 (+~20% YTD, vs S&P +11%), driven by lagged effects of prior Fed cuts hitting small-cap floating-rate debt and a 30% forward P/E discount to large caps. Clean rotation trend that accelerated into July.",
-      "confidence": 0.7
-    },
-    {
-      "ticker": "XLV",
-      "rationale": "Health Care Select Sector SPDR jumped ~2% on July 16 as UnitedHealth (a top holding) posted a Q2 blowout ($6.38 EPS vs $4.90 expected) and raised full-year guidance; broader defensive rotation is supporting managed care and pharma names.",
-      "confidence": 0.68
-    },
-    {
-      "ticker": "IBIT",
-      "rationale": "BlackRock spot Bitcoin ETF is riding a strong institutional flow week: BTC cleared $65k and US spot BTC ETFs pulled in ~$1.2B over seven days, with IBIT accounting for nearly half. Trend + measurable flow catalyst rather than retail hype.",
-      "confidence": 0.62
-    },
-    {
-      "ticker": "GDX",
-      "rationale": "VanEck Gold Miners ETF is down ~12% YTD but MACD turned positive on July 6 and unusual put volume flagged this week suggests washout positioning; central bank gold buying remains robust (China's 20th straight month of purchases). Contrarian bottoming setup with technical inflection.",
-      "confidence": 0.55
-    },
-    {
-      "ticker": "LMT",
-      "rationale": "Lockheed Martin's MACD turned positive July 1 and the stock crossed above its 50-day MA on July 10; defense spending backdrop is durable with FY27 DoD request at $756B and Iran tensions re-escalating. Clean technical breakout on a fundamentally supported name.",
-      "confidence": 0.55
-    },
-    {
-      "ticker": "XLU",
-      "rationale": "Utilities Select Sector SPDR is trading above all key MAs with a defensive rotation tailwind; also carries AI-data-center exposure via Constellation Energy and Vistra as top holdings. Lower volatility trend candidate that held up when the market dropped this week.",
-      "confidence": 0.52
     }
   ]
 }
