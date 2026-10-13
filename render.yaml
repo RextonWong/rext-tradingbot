@@ -43,7 +43,9 @@ services:
     region: singapore
     plan: free   # sleeps after ~15 min idle, ~30-60s cold start — fine for a control panel
     dockerfilePath: ./Dockerfile
-    dockerCommand: sh -c "streamlit run ui/dashboard.py --server.address 0.0.0.0 --server.port $PORT --server.headless true"
+    # No `sh -c "..."`: Render passed the quoted string through as a single
+    # program name ("not found", exit 127). 10000 is Render's default PORT.
+    dockerCommand: streamlit run ui/dashboard.py --server.address 0.0.0.0 --server.port 10000 --server.headless true
     autoDeployTrigger: commit
     envVars:
       - key: DATABASE_URL
