@@ -7,8 +7,14 @@ from psycopg2.extras import RealDictCursor
 _AUTOPILOT_LOCK_KEY = 7720013
 
 
+def _database_url() -> str:
+    # .strip(): values pasted into a hosting dashboard's textarea can carry a
+    # trailing newline, which psycopg2 rejects as an invalid sslmode value.
+    return os.environ["DATABASE_URL"].strip()
+
+
 def get_connection():
-    return psycopg2.connect(os.environ["DATABASE_URL"], cursor_factory=RealDictCursor)
+    return psycopg2.connect(_database_url(), cursor_factory=RealDictCursor)
 
 
 def acquire_autopilot_lock():
@@ -20,7 +26,7 @@ def acquire_autopilot_lock():
     autopilot already holds it. Needs a session-mode connection (Supabase's
     session pooler on :5432 or a direct one), not the transaction pooler.
     """
-    conn = psycopg2.connect(os.environ["DATABASE_URL"])
+    conn = psycopg2.connect(_database_url())
     conn.autocommit = True
     with conn.cursor() as cur:
         cur.execute("SELECT pg_try_advisory_lock(%s)", (_AUTOPILOT_LOCK_KEY,))
