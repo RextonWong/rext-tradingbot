@@ -1,7 +1,5 @@
 python-dotenv
 psycopg2-binary
-redis
-rq
 google-genai
 pydantic
 pytest
@@ -9,3 +7,4 @@ webull-openapi-python-sdk
 streamlit
 altair
 requests
+tzdata

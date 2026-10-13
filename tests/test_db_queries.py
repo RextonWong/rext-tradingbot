@@ -15,6 +15,9 @@ from db.queries import (
     insert_trade,
     mark_decision_executed,
     mark_decision_failed,
+    rebalance_done_today,
+    save_webull_token,
+    update_settings,
 )
 
 
@@ -178,86 +181,6 @@ def test_get_pending_confirmation_ignores_old_requests():
     assert "24 hours" in sql
 
 
-def test_upsert_market_memory_inserts_row_with_defaults():
-    from db.queries import upsert_market_memory
-
-    cur = _FakeCursor(fetchone_results=[{"id": 5}])
-    memory_id = upsert_market_memory(cur, ticker="AAPL", category="news", summary="Beat earnings.")
-    assert memory_id == 5
-    sql, params = cur.executed[0]
-    assert "INSERT INTO market_memory" in sql
-    ticker, category, summary, detail, sentiment, sources = params
-    assert (ticker, category, summary) == ("AAPL", "news", "Beat earnings.")
-    assert detail is None and sentiment is None
-    assert sources.adapted == []  # psycopg2.extras.Json wraps the default []
-
-
-def test_upsert_market_memory_allows_null_ticker_for_macro_notes():
-    from db.queries import upsert_market_memory
-
-    cur = _FakeCursor(fetchone_results=[{"id": 6}])
-    upsert_market_memory(cur, ticker=None, category="macro", summary="Fed holds rates.", sentiment="neutral")
-    _, params = cur.executed[0]
-    assert params[0] is None
-    assert params[4] == "neutral"
-
-
-def test_get_latest_memory_for_ticker_scopes_to_ticker_and_recency():
-    from db.queries import get_latest_memory_for_ticker
-
-    cur = _FakeCursor(fetchall_results=[[{"category": "news", "summary": "x", "sentiment": None, "created_at": None}]])
-    rows = get_latest_memory_for_ticker(cur, "TQQQ", max_age_days=14)
-    assert len(rows) == 1
-    sql, params = cur.executed[0]
-    assert "DISTINCT ON" not in sql  # multiple distinct notes can share a category — don't collapse them
-    assert "ticker = %s" in sql
-    assert params == ("TQQQ", 14)
-
-
-def test_get_latest_macro_memory_filters_null_ticker():
-    from db.queries import get_latest_macro_memory
-
-    cur = _FakeCursor(fetchall_results=[[]])
-    get_latest_macro_memory(cur, max_age_days=14)
-    sql, params = cur.executed[0]
-    assert "DISTINCT ON" not in sql
-    assert "ticker IS NULL" in sql
-    assert params == (14,)
-
-
-def test_get_all_latest_memory_does_not_collapse_same_category_notes():
-    from db.queries import get_all_latest_memory
-
-    cur = _FakeCursor(fetchall_results=[[]])
-    get_all_latest_memory(cur, max_age_days=14)
-    sql, params = cur.executed[0]
-    assert "DISTINCT ON" not in sql
-    assert params == (14,)
-
-
-def test_memory_note_exists_checks_exact_ticker_category_summary():
-    from db.queries import memory_note_exists
-
-    cur = _FakeCursor(fetchone_results=[{"?column?": 1}])
-    assert memory_note_exists(cur, "AAPL", "news", "Beat earnings.") is True
-    sql, params = cur.executed[0]
-    assert "IS NOT DISTINCT FROM" in sql  # NULL-safe comparison for macro (ticker=NULL) notes
-    assert params == ("AAPL", "news", "Beat earnings.")
-
-    cur = _FakeCursor(fetchone_results=[None])
-    assert memory_note_exists(cur, "AAPL", "news", "Beat earnings.") is False
-
-
-def test_memory_note_exists_distinguishes_notes_sharing_a_category():
-    # Regression: two different notes under the same (ticker, category) —
-    # e.g. two distinct 'macro' notes — must be checked independently, not
-    # collapsed to "does the newest note for this category match".
-    from db.queries import memory_note_exists
-
-    cur = _FakeCursor(fetchone_results=[None])
-    assert memory_note_exists(cur, None, "macro", "A brand new macro note.") is False
-
-
 def test_update_settings_accepts_watchlist_max_size():
     from db.queries import update_settings
 
@@ -318,3 +241,28 @@ def test_get_trades_for_day_returns_rows_oldest_first():
     cur = _FakeCursor(fetchall_results=[[{"ticker": "TQQQ", "status": "rejected"}]])
     rows = get_trades_for_day(cur, "my", day=dt.date(2026, 7, 21))
     assert rows == [{"ticker": "TQQQ", "status": "rejected"}]
+
+
+def test_update_settings_accepts_strategy_fields():
+    cur = _FakeCursor()
+    update_settings(cur, target_vol=Decimal("0.2"), equity_floor=Decimal("150"))
+    sql, params = cur.executed[0]
+    assert "target_vol = %s" in sql and "equity_floor = %s" in sql
+    assert params == (Decimal("0.2"), Decimal("150"))
+
+
+def test_rebalance_done_today_scopes_to_env_model_and_ny_date():
+    cur = _FakeCursor(fetchone_results=[{"?column?": 1}, None])
+    assert rebalance_done_today(cur, "my", "rules:regime_vol_v1", "2026-10-13") is True
+    assert rebalance_done_today(cur, "my", "rules:regime_vol_v1", "2026-10-14") is False
+    sql, params = cur.executed[0]
+    assert "America/New_York" in sql
+    assert params == ("my", "rules:regime_vol_v1", "2026-10-13")
+
+
+def test_save_webull_token_only_rewrites_when_changed():
+    cur = _FakeCursor()
+    save_webull_token(cur, "tok\n123\nNORMAL\n")
+    sql, params = cur.executed[0]
+    assert "IS DISTINCT FROM" in sql
+    assert params == ("tok\n123\nNORMAL\n",)

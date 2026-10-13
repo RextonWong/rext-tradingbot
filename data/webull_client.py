@@ -13,8 +13,17 @@ this account trades US-listed stocks through the Malaysia gateway).
 WEBULL_API_ENDPOINT must be set for test even when only fetching quotes:
 DataClient.__init__ calls the "api" host for a config/token check before it
 touches the "quotes-api" host (confirmed against the installed SDK).
+
+Token persistence: the SDK caches its access token in conf/token.txt. On
+Render that disk is wiped every deploy/restart, and a brand-new token
+needs 2FA approval in the Webull app before it works — an unattended
+restart would just hang. So the file is restored from the webull_token DB
+row before a client is built, and saved back after (Webull extends a token
+each time it's used). Both directions are best-effort: a DB problem here
+must never stop the bot from reaching Webull with whatever token it has.
 """
 import os
+from pathlib import Path
 
 from webull.core.client import ApiClient
 from webull.core.common.api_type import DEFAULT as API_TYPE_TRADE, EVENTS as API_TYPE_EVENTS, QUOTES as API_TYPE_QUOTES
@@ -29,7 +38,45 @@ _ENDPOINT_OVERRIDE_VARS = (
 )
 
 
+def _token_file() -> Path:
+    return Path(os.environ.get("WEBULL_OPENAPI_TOKEN_DIR") or "conf").absolute() / "token.txt"
+
+
+def restore_token_from_db() -> None:
+    path = _token_file()
+    if path.exists() or not os.environ.get("DATABASE_URL"):
+        return
+    try:
+        from db.connection import get_connection
+        from db.queries import load_webull_token
+
+        with get_connection() as conn, conn.cursor() as cur:
+            content = load_webull_token(cur)
+        if content:
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(content)
+            print("[webull] restored cached access token from the database")
+    except Exception as exc:  # noqa: BLE001 — best-effort, see module docstring
+        print(f"[webull] could not restore token from the database (non-fatal): {exc}")
+
+
+def save_token_to_db() -> None:
+    path = _token_file()
+    if not path.exists() or not os.environ.get("DATABASE_URL"):
+        return
+    try:
+        from db.connection import get_connection
+        from db.queries import save_webull_token
+
+        with get_connection() as conn, conn.cursor() as cur:
+            save_webull_token(cur, path.read_text())
+            conn.commit()
+    except Exception as exc:  # noqa: BLE001 — best-effort, see module docstring
+        print(f"[webull] could not save token to the database (non-fatal): {exc}")
+
+
 def build_api_client() -> ApiClient:
+    restore_token_from_db()
     app_key = os.environ["WEBULL_APP_KEY"]
     app_secret = os.environ["WEBULL_APP_SECRET"]
     env = os.environ.get("WEBULL_ENV", "test")
@@ -48,4 +95,6 @@ def build_api_client() -> ApiClient:
 
 
 def build_data_client() -> DataClient:
-    return DataClient(build_api_client())
+    client = DataClient(build_api_client())
+    save_token_to_db()
+    return client

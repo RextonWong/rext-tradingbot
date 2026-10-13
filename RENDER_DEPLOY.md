@@ -1,79 +1,91 @@
-# Deploying to Render (24/7 operation)
+# Deploying to Render + Supabase
 
-Render runs the stack as three pieces defined in `render.yaml`: a managed
-Postgres, the autopilot as a Background Worker, and the dashboard as a Web
-Service. ~$21/mo total on starter plans (see the cost note in render.yaml
-for the -$7 local-dashboard option).
+- **Database:** Supabase Postgres (project `qxldfnwbjvmcvsrcwmxa`, region ap-south-1).
+- **Autopilot:** Render Background Worker (`rext-autopilot`), Singapore, about US$7/month.
+- **Dashboard:** Render free Web Service (`rext-dashboard`), Singapore.
 
-## 1. Prerequisite: the repo on GitHub
+Both services are defined in `render.yaml` and auto-deploy on every push to `main`.
 
-Render deploys from GitHub. The repo must be pushed (private is fine —
-Render gets access via the GitHub app authorization).
+## 1. Database (already done 2026-10-13)
+
+`db/schema.sql` is idempotent, so it's safe to re-run after any schema change:
+
+```bash
+psql "$SUPABASE_DATABASE_URL" -f db/schema.sql
+```
+
+It also turns on row-level security and revokes Supabase's `anon` and
+`authenticated` API roles from every table. Every table is bot-internal, and
+`bot_settings`/`webull_token` work as control surfaces. Check that the public
+API is shut with:
+
+```bash
+curl -s "https://qxldfnwbjvmcvsrcwmxa.supabase.co/rest/v1/bot_settings?select=*" -H "apikey: <publishable key>"
+```
+
+This should return `permission denied`.
+
+Use the **Session pooler** connection string (Supabase → Connect →
+Connection String → Session pooler, port 5432):
+
+- Render can't reach Supabase's IPv6-only direct host.
+- The autopilot's single-instance lock is a Postgres advisory lock, which
+  needs session mode. The transaction pooler (port 6543) won't work.
+
+Percent-encode special characters in the password (for example `@` → `%40`), and
+add `?sslmode=require`.
 
 ## 2. Create the blueprint
 
-1. https://dashboard.render.com -> **New** -> **Blueprint**
-2. Connect GitHub and select the `rext-tradingbot` repo
-3. Render reads `render.yaml` and lists what it will create. It will prompt
-   for the secret values:
-   - `WEBULL_APP_KEY` / `WEBULL_APP_SECRET` — from your `.env`
-   - `GOOGLE_API_KEY` — from your `.env`
-   - `WEBULL_ACCOUNT_ID` — your account id (skips a lookup; from `.env` or
-     the confirmation banner)
-   - `DASHBOARD_PASSWORD` — CHOOSE A STRONG ONE; the dashboard URL is public
-4. **Apply**. The first build takes a few minutes. Then do step 3 before
-   the worker can do anything useful — the schema is not applied
-   automatically on Render.
+1. https://dashboard.render.com → **New** → **Blueprint** → select the
+   `rext-tradingbot` GitHub repo.
+2. Fill in the secrets it asks for. Copy them from `.env`, except
+   `DASHBOARD_PASSWORD`, which you choose (make it strong; the URL is public).
+   `DATABASE_URL` is the Supabase session-pooler string above, on **both**
+   services.
+3. **Apply.**
 
-## 3. Apply the schema (one time)
+## 3. Webull token
 
-Render's managed Postgres doesn't run init scripts. After the database is
-live: open the database in the Render dashboard -> **Connect** -> copy the
-**External** `psql` command, run it from your laptop with the schema:
+A brand-new Webull API token has to be approved (2FA) in the Webull app
+before it works, and Render's disk is wiped on every deploy. So the token is
+kept in the `webull_token` table:
 
-```bash
-psql "<external-connection-string>" < db/schema.sql
-```
+- It's restored to `conf/token.txt` before each client is built.
+- It's saved back after each client is built.
 
-(Or use Render's built-in web shell for the database and paste db/schema.sql.)
+Webull extends the token every time it's used, and the autopilot rebuilds
+its client every trading day. If the bot is ever off for more than about
+15 days, the token expires. Then the worker log shows the token stuck in
+PENDING: approve it in the Webull app and the bot continues.
 
-## 4. First run (test env)
+## 4. Dry run → live
 
-The blueprint ships with `WEBULL_ENV=test`. Watch the worker's **Logs** tab:
-expect the Webull token creation (~2 min PENDING -> NORMAL). The token cache
-is on ephemeral disk — each deploy/restart redoes this dance; it is
-automatic but adds ~2 minutes before the first scan.
+The worker ships with `AUTOPILOT_DRY_RUN=1`. Each trading day at 15:45 New
+York time, it:
 
-The dashboard is at `https://rext-dashboard-XXXX.onrender.com` — it asks for
-DASHBOARD_PASSWORD.
+- reads the real account,
+- logs to `decisions` exactly what it would trade,
+- sends the plan to Telegram,
+- **places nothing.**
 
-## 5. Going live
-
-1. Worker service -> **Environment** -> set `WEBULL_ENV=my` (and on the
-   dashboard service too) -> save; the worker redeploys.
-2. The worker starts, connects to Webull, and **waits** — headless processes
-   can't take the typed "yes", so it publishes a confirmation request
-   instead.
-3. Open the dashboard: a red banner shows the account id and buying power
-   with a **Confirm live trading session** button. Clicking it is the
-   session authorization — the worker then trades automatically until it
-   stops/restarts. Every restart requires a fresh confirmation, so after
-   any deploy or crash-restart in live mode, check the dashboard.
+To go live: worker → **Environment** → set `AUTOPILOT_DRY_RUN=0` → save. The
+worker redeploys and, because `AUTOPILOT_AUTO_CONFIRM_LIVE=1`, starts trading
+immediately. It logs and Telegrams the account id and balance; no dashboard
+click is needed. To require a dashboard click on every start instead, delete
+`AUTOPILOT_AUTO_CONFIRM_LIVE`.
 
 ## Day-to-day
 
 | What | How |
 |---|---|
-| Pause / resume trading | Dashboard sidebar (works from anywhere, password-gated) |
-| Watch the bot log | Worker service -> Logs (live tail) |
-| Change settings/strategy | Dashboard ⚙️ Bot settings |
-| Deploy code changes | `git push` — Render auto-deploys on commit |
-| Stop everything | Suspend the worker service in Render |
+| Pause / resume | Dashboard sidebar |
+| Risk level, kill-switch floor, limits | Dashboard → Strategy & risk settings |
+| Watch the bot | Worker → Logs, plus the daily Telegram summary |
+| Deploy code changes | `git push`; Render auto-deploys |
+| Stop everything | Suspend the worker in Render |
+| Re-run the backtest | `python -m backtest.regime_vol_backtest --target-vol 0.25` |
 
-## Differences vs the Hetzner/docker-compose setup
-
-- Live confirmation is the dashboard button (no terminal attach on Render).
-- Dashboard is a public URL protected only by DASHBOARD_PASSWORD — pick a
-  strong one, or delete the dashboard service and run it locally.
-- Webull token cache does not survive deploys (ephemeral disk).
-- DEPLOY.md (Hetzner) remains valid if you ever switch back.
+Only one autopilot can ever trade. Every copy, on Render or a laptop pointed
+at the same database, competes for the same Postgres advisory lock, and a
+second copy exits immediately.

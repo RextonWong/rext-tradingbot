@@ -7,3 +7,4 @@ venv/
 *.log*
 conf/
 autopilot.lock
+backtest/data/

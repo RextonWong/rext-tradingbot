@@ -43,8 +43,11 @@ CREATE TABLE IF NOT EXISTS trades (
     realized_pnl        NUMERIC
 );
 
-ALTER TABLE decisions
-    ADD CONSTRAINT fk_decisions_trade FOREIGN KEY (trade_id) REFERENCES trades (id);
+DO $$ BEGIN
+    ALTER TABLE decisions
+        ADD CONSTRAINT fk_decisions_trade FOREIGN KEY (trade_id) REFERENCES trades (id);
+EXCEPTION WHEN duplicate_object THEN NULL;
+END $$;
 
 CREATE INDEX IF NOT EXISTS idx_trades_ticker_created_at ON trades (ticker, created_at);
 CREATE INDEX IF NOT EXISTS idx_trades_order_id ON trades (order_id);
@@ -145,3 +148,46 @@ CREATE TABLE IF NOT EXISTS market_memory (
 );
 
 CREATE INDEX IF NOT EXISTS idx_market_memory_ticker_created_at ON market_memory (ticker, created_at);
+
+-- Strategy settings for strategy/regime_vol.py (2026-10-13). target_vol is
+-- the risk dial: higher = more invested in the 3x funds = bigger swings
+-- both ways (backtest worst drawdown ~-28% at 0.20, ~-34% at 0.25, ~-38%
+-- at 0.30). equity_floor is an operational kill switch, not a stop-loss:
+-- if account equity ever drops below it the autopilot pauses itself and
+-- alerts — a drop that deep means something is broken, not normal noise.
+-- watchlist / scan_interval_seconds / system_prompt / watchlist_max_size
+-- above are unused since the Gemini decision engine was removed; kept
+-- because schema changes here are additive-only.
+ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS target_vol NUMERIC NOT NULL DEFAULT 0.25
+    CHECK (target_vol > 0 AND target_vol <= 0.6);
+ALTER TABLE bot_settings ADD COLUMN IF NOT EXISTS equity_floor NUMERIC
+    CHECK (equity_floor IS NULL OR equity_floor >= 0);
+
+-- Webull's access token survives in the DB, not just conf/token.txt:
+-- Render's disk is wiped on every deploy/restart, and a brand-new token
+-- needs 2FA approval in the Webull app (PENDING -> NORMAL), which would
+-- leave an unattended restart stuck. Re-using a still-valid token skips
+-- that; Webull extends it on use (~15-day sliding expiry). A credential —
+-- the RLS block below keeps it off Supabase's public API.
+CREATE TABLE IF NOT EXISTS webull_token (
+    id          SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
+    content     TEXT NOT NULL,
+    updated_at  TIMESTAMPTZ NOT NULL DEFAULT now()
+);
+
+-- Supabase exposes the public schema over its REST API to anyone holding
+-- the project's publishable key. Every table here is bot-internal (and
+-- bot_settings/webull_token are effectively control surfaces), so RLS is
+-- on with no policies and the API roles get nothing. The bot connects as
+-- the table owner, which bypasses RLS. No-op on plain Postgres.
+DO $$ DECLARE t text; BEGIN
+    FOR t IN SELECT tablename FROM pg_tables WHERE schemaname = 'public' LOOP
+        EXECUTE format('ALTER TABLE public.%I ENABLE ROW LEVEL SECURITY', t);
+        IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+            EXECUTE format('REVOKE ALL ON public.%I FROM anon, authenticated', t);
+        END IF;
+    END LOOP;
+    IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+        REVOKE ALL ON ALL SEQUENCES IN SCHEMA public FROM anon, authenticated;
+    END IF;
+END $$;

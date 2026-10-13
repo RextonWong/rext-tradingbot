@@ -1,158 +1,172 @@
-# Webull AI Trading Bot — Project Context
+# Webull Trading Bot — Project Context
 
 ## What this is
-An automated trading bot for Webull. Gemini 3.1 Flash Lite (via Google API) acts
-as the decision/analysis engine; deterministic Python code handles risk management
-and order execution. Built to run in Webull's TEST environment first for validation,
-then graduate to the live "my" environment once the strategy and risk controls are
-proven out.
+An automated trading bot for a small (~US$280, Oct 2026) Webull account.
+Since 2026-10-13 it is **fully rules-based**: no LLM makes trading
+decisions. Once per trading day, near the US close, it rebalances the
+account to what `strategy/regime_vol.py` says it should hold. It runs on
+Render (worker + dashboard) against a Supabase Postgres database; nothing
+runs on the owner's laptop anymore.
 
 The Webull account/app is registered under Webull's **Malaysia** entity
 (REGION_ID="my" — this controls which API gateway serves requests), but the
-bot trades **US-listed stocks** (the order payload's `market` field is "US").
-These are independent: region is about account domicile/API routing, market
-is about which exchange's securities get traded. Don't conflate the two —
-"my" only ever refers to the account region/WEBULL_ENV value, never to the
-traded market.
+bot trades **US-listed** securities (the order payload's `market` field is
+"US"). These are independent: "my" only ever refers to the account
+region/WEBULL_ENV value, never to the traded market.
 
-Paper trading is a validation phase, not the permanent mode — the system must be
-built so flipping to live is a simple, deliberate config change, not a rewrite.
+## Strategy reset + move to Render/Supabase (2026-10-13)
+Why: the bot had silently stopped trading on ~2026-08-27 (stale local lock
+file, then Docker/Postgres down on the laptop; the local
+`rext_tradingbot_pgdata` volume was later found deleted — the July–Aug DB
+history is gone). A post-mortem from **Webull's own order history** (the
+authoritative record; `order_v2.get_order_history` works for the MY account
+despite the SDK docstring saying HK/US only) showed: -$26.31 realized over
+18 round trips since 2026-07-06, 15 losers, avg loss 2.5x avg win, and
+-$23.06 of it on 3x ETFs (TQQQ/SOXL/SQQQ/UPRO/SOXS) traded by Gemini on a
+10-minute loop — including after the 07-13 "regime" prompt rewrite. 21 of
+73 orders FAILED at Webull.
+
+Options were considered and rejected (one contract ≈ 30% of the account;
+spreads/CSPs out of reach at this size). The owner chose leveraged ETFs,
+but only with a strategy validated by a long backtest first.
+
+**The strategy** (`strategy/regime_vol.py`, pure functions shared by live
+and backtest — fix it once, like `accounting.py`):
+- Two sleeves, 50% of equity each: QQQ→TQQQ, SPY→UPRO.
+- Hold the 3x fund only while the UNDERLYING index is above its 200-day
+  SMA, with a ±2% hysteresis band (enter above SMA×1.02, exit below
+  SMA×0.98).
+- Size = target_vol / (3 × 20-day realized vol of the index), capped at
+  100% of the sleeve. Rest stays cash.
+- Rebalance only when target differs from holding by >25% (relative) and
+  ≥$5. Anything held that isn't TQQQ/UPRO is sold (leftovers from the old
+  strategy). A sleeve with bad/missing data is left untouched for the day.
+- Decided once per NY trading day in the 15:45–15:58 America/New_York
+  window (DST-aware via zoneinfo), using completed daily bars + today's live
+  price as the latest close.
+
+**Backtest evidence** (`python -m backtest.regime_vol_backtest`; Yahoo
+adjusted closes back to 1999, real TQQQ/UPRO since 2010/2009, simulated 3x
+before with a pessimistic drag; 0.15%/side costs): at target_vol 0.25,
+~11% CAGR / -34% max drawdown 1999–2026, ~18% / -34% since 2010; 11 of 28
+calendar years negative, worst years ≈ -16%. Key finding: a plain 200-SMA
+TQQQ rule (the popular one) lost -92% from 1999 — the vol-targeted sizing
+is what makes the drawdowns survivable, and the risk/return tradeoff is
+smooth across target_vol 0.15–0.40 (not a lucky parameter). Webull bars cap
+at 1,200 days (~4.7 years), which is why the backtest uses Yahoo.
+Expect ~20 trades/year total, long stretches in cash, and losing years.
+
+**Removed** (git history has them): the Gemini decision engine
+(`engine/decision_engine.py`, `engine/schema.py`), the weekly research
+pipeline (`research/`, `run_research.bat`) and dynamic watchlist, the Gemini
+daily report + reflection loop (`daily_report.py`, `engine/daily_report.py`),
+the old LLM backtest runner, the Windows `.bat` launchers/Scheduled Tasks,
+and the Hetzner docker-compose. The daily Telegram message is now the
+rebalance summary itself (deterministic, no LLM). Gemini is only used by
+the dashboard's optional read-only chat (`engine/chat.py`).
 
 ## Stack
-- Python 3.11
-- PostgreSQL — trade history, positions, decisions, audit log
-- Redis + RQ (or Celery) — scheduled scans, periodic re-evaluation
-- Webull OpenAPI (official Python SDK) — market data + trading
-- Google Gemini API (model: gemini-3.1-flash-lite) — decision engine
-- python-dotenv for env config
+- Python 3.12 (Docker image `python:3.12-slim`)
+- PostgreSQL on **Supabase** (session pooler, port 5432) — decisions,
+  trades, positions cache, settings, heartbeat, Webull token
+- **Render**: Background Worker `rext-autopilot` (~$7/mo) + free Web
+  Service `rext-dashboard` (Streamlit), both Singapore, auto-deploy on push
+- Webull OpenAPI (official Python SDK, `webull-openapi-python-sdk`)
+- Telegram (`notify.py`) for the daily summary and alerts
 
 ## Architecture
-1. **Data layer** (`data/`) — fetches quotes/market data for the watchlist via
-   Webull's market data API on a schedule.
-2. **Decision engine** (`engine/`) — sends structured market data + strategy
-   rules to the Claude API. Returns strict JSON only:
-   `{ action, ticker, size, confidence, reasoning, risk_flags }`
-3. **Risk management** (`risk/`) — deterministic code, NOT AI-driven. Enforces
-   position sizing limits, max daily loss, max exposure per ticker, stop-loss
-   rules. This layer can veto or resize any AI recommendation. The AI never has
-   unchecked execution authority — risk checks run after every decision, no
-   exceptions, no bypass flag. **This is the safety net for live trading** —
-   every order, automatic or not, passes through it. There is no human
-   confirmation step per order; the risk layer is what has to catch a bad
-   trade, not a person watching the loop.
-4. **Execution layer** (`execution/`) — places orders via Webull's TradeClient.
-   Reads target environment from `WEBULL_ENV` (`test` or `my`).
-5. **Autopilot** (`autopilot.py`) — the actual bot loop: scans the watchlist
-   on an interval, gets a decision from Gemini per ticker, risk-checks it,
-   and places the order automatically if approved/resized. Logs every
-   decision (including HOLDs and vetoes) and every trade to Postgres.
-   Runtime settings (watchlist, scan interval, risk limits, system prompt,
-   paused flag) live in the single-row `bot_settings` table and are re-read
-   at the top of every cycle — the dashboard edits them live, no restart or
-   .env change needed. The AUTOPILOT_*/RISK_* env vars are only fallbacks
-   for when the settings row is unreadable. Heartbeats to
-   `autopilot_status` each cycle so the dashboard can show liveness, and
-   retries (rather than crashes) while Webull is unreachable.
-6. **Logging/audit** (`db/`) — every decision, override, and trade stored in
-   Postgres with timestamps and full reasoning text.
-7. **CLI** (`cli.py`) — view positions, recent decisions, P&L, current mode.
-8. **Dashboard** (`ui/dashboard.py`) — the control surface: views (positions,
-   decisions, P&L, cash-flow chart, read-only chat via `engine/chat.py`)
-   plus bot controls — edit `bot_settings`, pause/resume, start/stop the
-   autopilot process, and see its heartbeat status. It never places an
-   order itself (no path to `place_order()`); it controls the autopilot,
-   and every order still flows through the risk layer. Starting the
-   autopilot from the UI only works when WEBULL_ENV=test — live mode must
-   be started from a terminal for the typed confirmation. Postgres runs in
-   Docker (container `rext-tradingbot-db`, volume `rext_tradingbot_pgdata`,
-   matches DATABASE_URL in .env).
+1. **Strategy** (`strategy/regime_vol.py`) — pure signal + order planning.
+2. **Data** (`data/`) — Webull quotes and daily bars; `data/indicators.py`
+   keeps only `has_implausible_gap` (unadjusted-split guard on the index
+   bars). `data/webull_client.py` also restores/saves the Webull token
+   to the `webull_token` table (see Deployment).
+3. **Risk** (`risk/checks.py`) — deterministic, unchanged. Every strategy
+   order passes `check_order` — no bypass. The strategy proposes; the risk
+   layer can veto or resize.
+4. **Execution** (`execution/trade_client.py`) — place/wait/cancel, with the
+   cancel-fill race fix. Webull quantity rules live in
+   `autopilot.split_order_quantity` (whole shares LIMIT at the far side of
+   the spread, sub-share MARKET with ≤4 decimals, ≥$5 for fractional BUYs).
+5. **Autopilot** (`autopilot.py`) — 60s loop: heartbeat, re-read
+   `bot_settings`, and once per NY trading day in the decision window run
+   `run_rebalance`: equity → kill-switch check → broker positions →
+   reconcile DB positions to Webull → quotes (stale = market closed, retry
+   next minute) → signals → plan → risk-check → execute or dry-run → log →
+   Telegram summary. Decision rows are committed BEFORE each order, and
+   `rebalance_done_today` keys off them, so a crash after an order can't
+   cause a duplicate order on retry. Errors alert Telegram once per day.
+6. **Audit** (`db/`) — every sleeve's decision each day (including HOLDs,
+   vetoes, dry runs; `decisions.model = 'rules:regime_vol_v1'`) and every
+   trade.
+7. **Dashboard** (`ui/dashboard.py`) — positions, decisions, P&L, live
+   Webull balance, pause/resume, strategy & risk settings (target_vol,
+   equity_floor, max $ per ticker, max exposure, max daily loss), confirm
+   button for a waiting live session, read-only chat. No order path.
+8. **Backtest** (`backtest/regime_vol_backtest.py`) — same strategy code,
+   day-by-day in dollars, never touches Webull. Price cache in
+   `backtest/data/` (gitignored, auto-downloaded).
+9. **CLI** (`cli.py`) — positions, decisions, P&L from the DB.
 
 ## Environment / safety model
-- `WEBULL_ENV` controls which Webull environment is targeted: `test` or `my`.
-- `WEBULL_ENV=test` is the default for local dev and first-run setup.
-- `WEBULL_ENV=my` is live trading with real money — this is the intended
-  end state of the project, not a mode to be avoided. Getting there safely
-  is about the risk layer and a one-time session confirmation, not about
-  blocking live trading indefinitely.
-- Switching to `WEBULL_ENV=my` requires an explicit env var change (never
-  implicit, never inferred) plus **one confirmation at autopilot startup**:
-  `execution.trade_client.confirm_live_trading()` prints the real account ID
-  and buying power and requires typed "yes" before `autopilot.main()` enters
-  its loop. That confirmation covers the whole running session, not each
-  trade — once confirmed, the loop places orders automatically for as long
-  as it runs, same as it does in `test`. There is no interactive prompt
-  inside `place_order()` itself and no repeated warning banner; per-order
-  human-in-the-loop confirmation was tried and explicitly rejected — it
-  defeats the point of an autopilot. Don't reintroduce it.
-- **Scheduled/unattended launches skip even the one-time confirmation** —
-  explicitly requested 2026-07-11 so the bot can start on its own every
-  weekday evening without anyone present. `AUTOPILOT_AUTO_CONFIRM_LIVE=1`
-  (set only by `start_autopilot_scheduled.bat`, never in `.env`) routes
-  through `autopilot._auto_confirm_live_trading()` instead of the typed
-  prompt: it still fetches and logs the real account id + buying power
-  (audit trail, persistent log file) and fires both a best-effort Windows
-  desktop notification and a Telegram message (`notify.py`, added
-  2026-07-11 — the Windows balloon alone was judged too easy to miss;
-  Telegram is a real phone push). `TELEGRAM_BOT_TOKEN`/`TELEGRAM_CHAT_ID`
-  in `.env`; `notify_telegram()` is a no-op (not an error) if unset, and
-  never raises — a failed notification must not stop the bot from trading.
-  Neither notification blocks on any human action. This is a
-  third, opt-in path alongside the typed prompt and the dashboard-confirm
-  button — manual double-click launches (`start_autopilot.bat`) are
-  untouched and still require typed "yes". Two Windows Scheduled Tasks
-  drive it: `RextTradingBot-Start` (weekdays 9:15pm) and
-  `RextTradingBot-Stop` (Tue-Sat 4:15am, force-kill). Both fire only while
-  the machine is on — no wake-from-off. Fixed clock times, not DST-aware;
-  revisit both when US clocks change (currently tuned for EDT).
-- There is no "auto-graduate" from test to live. The human flips the
-  `WEBULL_ENV` switch; interactively that still means answering the typed
-  prompt, but the scheduled path above is a deliberate, explicit exception
-  the owner asked for — not a loophole, don't extend it further (e.g. don't
-  make AUTOPILOT_AUTO_CONFIRM_LIVE default-on or settable from the
-  dashboard) without the same kind of explicit ask.
-- Single-instance lock (`autopilot.lock`, gitignored): a second autopilot
-  refuses to start while one is already running — added after a 2026-07-10
-  incident where two concurrent processes likely caused a stop-loss SELL to
-  silently never execute for 4+ hours. Every session's output also logs to
-  `autopilot_run_YYYY-MM-DD.log` for post-mortem debugging.
-- API keys/secrets: loaded from environment variables only (`GOOGLE_API_KEY`,
-  Webull keys, etc). Never hardcoded, never logged, never committed. `.env`
-  is gitignored.
-
-## Decision engine rules
-- Gemini's output must be valid JSON matching the schema — no prose, no
-  markdown fences. Use Gemini's structured output / JSON mode if available
-  rather than relying on prompt instructions alone. Validate and reject/retry
-  on malformed output.
-- Gemini proposes; it does not execute. The risk layer is the only thing
-  authorized to approve an order for execution.
-- Keep the system prompt (strategy rules, risk tolerance, position sizing
-  philosophy) stable across calls — Gemini context caching can reduce cost
-  on repeated stable prefixes, same principle as prompt caching elsewhere.
+- `WEBULL_ENV`: `test` or `my` (live). Render worker is `my`.
+- **`AUTOPILOT_DRY_RUN`: real orders only when explicitly `"0"`.** Default
+  (unset or anything else) = dry run: reads the real account, logs + sends
+  exactly what it would do, places nothing. Going live = changing this env
+  var on the Render worker, deliberately. Not settable from the dashboard,
+  and must stay that way.
+- Live-session confirmation applies only when real orders will be placed:
+  typed "yes" with a TTY; `AUTOPILOT_AUTO_CONFIRM_LIVE=1` skips it (logs
+  account id + balance, Telegram notice) — **set on the Render worker by
+  the owner's explicit choice 2026-10-13** so deploys/restarts don't wait
+  for a click; otherwise the dashboard confirm button (`live_confirmations`).
+  Don't extend auto-confirm further (e.g. dashboard-settable) without an
+  explicit ask.
+- **Single instance**: a Postgres advisory lock
+  (`db.connection.acquire_autopilot_lock`), not a local file — covers every
+  machine pointed at the same DB. A second autopilot exits immediately; the
+  running one exits if its lock connection dies (Render restarts it).
+  Requires a session-mode connection (Supabase session pooler or direct),
+  NOT the transaction pooler on 6543.
+- **Kill switch**: `bot_settings.equity_floor` (owner-editable; set to $150
+  at launch ≈ -46% from $279, beyond the backtest's worst drawdown). Below
+  it the autopilot pauses itself, places nothing, records the error and
+  Telegrams. It is an "something is broken" stop, not a stop-loss — the
+  strategy's exits are the regime/vol rules.
+- Supabase exposes the `public` schema over its REST API to anyone with the
+  publishable key. `db/schema.sql` enables RLS with no policies and revokes
+  `anon`/`authenticated` on every table — keep that block when adding
+  tables (it loops over all of them on every run).
+- Secrets only from env vars / `.env` (gitignored). The Webull token is a
+  credential: stored in `webull_token` (RLS-locked), `conf/` gitignored.
 
 ## Risk management rules (hard limits — code enforced, not suggestions)
-- Max position size per ticker: configurable, default conservative.
-- Max total exposure: configurable % of account equity.
-- Max daily loss: bot halts new entries for the day if breached.
-- Every order must pass through `risk/checks.py` before reaching execution —
-  there is no code path that calls the Webull TradeClient directly from the
-  decision engine.
+- Max $ per ticker (`max_position_value`, $250 at launch), max total
+  exposure (`max_exposure_pct`, 0.95), max daily realized loss
+  (`max_daily_loss`, $40 — blocks new BUYs for the day). All in
+  `bot_settings`, editable from the dashboard.
+- Every order passes through `risk/checks.py`. Exposure is re-computed per
+  order within a rebalance so sells free room for the buys after them.
 
 ## Conventions
-- All monetary values as Decimal, never float.
-- All timestamps UTC in storage, converted for display only.
-- Every executed trade and every Claude decision (including ones the risk
-  layer vetoed) gets a row in the audit log — vetoed decisions are not
-  discarded, they're useful signal.
-- Backtest mode (`backtest/`) replays historical data through the decision
-  engine without touching the Webull API at all — use this to validate
-  strategy changes before running them against test or live.
-- `accounting.py` holds the one average-cost position-accounting function
-  (`apply_fill`) shared by the backtest runner and the live autopilot's DB
-  writes (`db/queries.py`'s `apply_fill_to_position`) — fix bugs there once,
-  not in two places that can drift apart.
+- All monetary values as Decimal, never float (strategy weights/vol are
+  float analytics; converted to Decimal for dollar targets).
+- All timestamps UTC in storage; trading-day logic uses America/New_York.
+- Every decision (including HOLDs, vetoes, dry runs) and every trade gets a
+  row — nothing is discarded.
+- `db/schema.sql` is idempotent and additive-only; re-run it after changes
+  (`psql "$DATABASE_URL" -f db/schema.sql`). Unused legacy columns
+  (`watchlist`, `scan_interval_seconds`, `system_prompt`,
+  `watchlist_max_size`) and the `market_memory` table are kept for that
+  reason.
+- `accounting.py`'s `apply_fill` is the one average-cost function.
+- Validate strategy changes in the backtest before they touch the account.
 
-## Performance review + guards (2026-07-10)
+## History (pre-2026-10-13)
+The sections below document the Gemini-driven era and its components,
+most of which were removed on 2026-10-13. Kept for context on past
+incidents and decisions — they do not describe the current system.
+
+### Performance review + guards (2026-07-10)
 First ~3 live days: -$8.33 realized across 24 fills. Post-mortem on the
 trade log found three loss patterns, each now countered:
 1. **Same-session reversals / churn** (SQQQ sold 11 min after buying, then
@@ -178,7 +192,7 @@ Plus a spread guard: BUYs are skipped when bid-ask spread > MAX_BUY_SPREAD_PCT
 code, not suggestions — the prompt repeats them so the model doesn't
 propose what the code will block, but enforcement is deterministic.
 
-## Strategy overhaul: regime following (2026-07-13)
+### Strategy overhaul: regime following (2026-07-13)
 After the first week closed 3 winners / 9 losers (-$11.28 realized, avg
 loss 2x avg win, biggest losses from 3x ETFs stop-cut at -3% — which is
 inside ONE normal day's range for a 3x instrument), the strategy was
@@ -201,7 +215,7 @@ cash when mixed). Key changes:
   cancel-fill race left a phantom TQQQ share in the DB for 3 days of
   SELL_SHORT rejections. Drift corrections are Telegram-notified.
 
-## Risk posture change (2026-07-10)
+### Risk posture change (2026-07-10)
 Owner explicitly wants more volatility given the small account size ("not
 all my money"). Chose: keep the deterministic risk layer fully active
 (no loosening/removal — that was explicitly declined), but concentrate the
@@ -217,7 +231,7 @@ $30 daily-loss halt if it starts triggering most sessions — that would
 mean the position cap increase made it too easy to hit before the code
 guards even get a chance to work.
 
-## Research memory + macro context (2026-07-16, Phase 1)
+### Research memory + macro context (2026-07-16, Phase 1)
 Following an advisor conversation about giving the bot access to news/
 fundamentals/money-flow/macro context, Phase 1 of a 3-phase plan was built
 (Phase 2/3 — a scheduled cloud agent doing genuine open-web research and
@@ -250,7 +264,7 @@ writing it back via a git-committed JSON file — are not yet built):
   reserving heavier research for a much slower cadence (weekly, in Phase 2).
   Applied to both the schema default and the live `bot_settings` row.
 
-## Research memory, Phase 2: the weekly research agent (2026-07-16)
+### Research memory, Phase 2: the weekly research agent (2026-07-16)
 Phase 1 built the `market_memory` table and the plumbing to surface it in
 decisions, but nothing populated it. Phase 2 is the writer: a headless
 Claude Code agent, run weekly by a Windows Scheduled Task
@@ -337,7 +351,7 @@ local, same `DisallowStartIfOnBatteries`/no-wake-from-off conventions as
 `RextTradingBot-Start`/`Stop`) — created only after a real end-to-end pass
 was verified clean.
 
-## Dynamic, unrestricted weekly-selected watchlist (2026-07-19)
+### Dynamic, unrestricted weekly-selected watchlist (2026-07-19)
 The watchlist is no longer fixed. Previously `bot_settings.watchlist` was a
 manually-set 5-ticker list (TQQQ, SOXL, UPRO, SQQQ, SOXS) — see "Risk
 posture change (2026-07-10)" above, which deliberately concentrated the
@@ -482,7 +496,7 @@ injection guardrail was extended to also cover pump-and-dump-style
 manipulation nudges from untrusted fetched content. An empty candidate
 list is explicitly valid ("no attractive setup this week").
 
-## Daily Telegram report + self-reflection feedback loop (2026-07-24)
+### Daily Telegram report + self-reflection feedback loop (2026-07-24)
 Every morning after a live session, a Telegram report covers that day's
 trades, realized P&L, the reasoning behind it (what went right/wrong,
 grounded in the actual decision reasoning from that day), and a short
@@ -595,7 +609,7 @@ watchlist, even though this feature never risks capital directly, because
 it does feed real future trading context once it writes into
 `market_memory`.
 
-## Current phase
+### Live-API facts learned 2026-07 (still valid)
 Live (production, region "my") trading API confirmed working 2026-07-05 via
 a read-only probe: token flow OK (first token takes ~2 min to activate,
 PENDING→NORMAL, then cached in `conf/token.txt` — gitignored, it's a
@@ -655,7 +669,7 @@ set WEBULL_ENV=my in .env, run `python autopilot.py` in a terminal, answer
 the typed confirmation. First session should be watched, during US market
 hours, to confirm the order-detail response shape on a real fill.
 
-## Deployment
+### Old deployment notes (superseded)
 **Current mode: local-first.** The owner evaluated cloud options and decided
 against them for now (Render's ~$17.50/mo floor felt too expensive; a paid
 Hetzner server also exists but went unused). The bot runs on the owner's
@@ -691,3 +705,17 @@ The dashboard hides its spawn/kill process buttons off-Windows — in cloud
 deployments, liveness is heartbeat-based and start/stop is the platform's
 (Render suspend / docker compose), while pause/resume (DB flag) works
 everywhere.
+
+## Deployment (current)
+See RENDER_DEPLOY.md. Supabase project `qxldfnwbjvmcvsrcwmxa` (ap-south-1),
+Render services in Singapore defined in `render.yaml`. Webull token:
+a brand-new token needs 2FA approval in the Webull app (PENDING -> NORMAL),
+and Render's disk is wiped per deploy, so `data/webull_client.py` restores
+`conf/token.txt` from the `webull_token` row before building a client and
+saves it back after; Webull extends a token on use (~15-day sliding
+expiry) and the autopilot rebuilds its client daily. Off for >15 days ->
+approve the new token in the app.
+
+The owner's laptop must not run the old Windows Scheduled Tasks
+(`RextTradingBot-Start/Stop/Research/DailyReport`) — their .bat files are
+gone; the tasks themselves should be deleted on the laptop.

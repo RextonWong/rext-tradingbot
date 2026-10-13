@@ -1,20 +1,18 @@
 """Streamlit dashboard: positions, decisions, P&L, read-only chat — plus the
-bot's control panel: edit settings (watchlist, interval, risk limits, system
-prompt) in the bot_settings DB row, pause/resume, and start/stop the
-autopilot process.
+bot's control panel: edit strategy/risk settings in the bot_settings DB row,
+pause/resume, and confirm a waiting live session.
 
 Run with: streamlit run ui/dashboard.py
 
 The dashboard never places an order itself — it has no path to
 place_order(). It controls the autopilot, and every order still flows
-through the risk layer. The WEBULL_ENV test/live switch is deliberately NOT
-controllable here: going live requires editing .env and answering the typed
-confirmation in a terminal (see CLAUDE.md).
+through the risk layer. The test/live and dry-run switches are deliberately
+NOT controllable here: they are environment variables on the Render worker
+(WEBULL_ENV, AUTOPILOT_DRY_RUN), changed on purpose, never by a click.
 """
 import datetime as dt
 import json
 import os
-import subprocess
 import sys
 from decimal import Decimal
 
@@ -30,7 +28,6 @@ load_dotenv()
 from db.connection import get_connection
 from db.queries import (
     confirm_live_session,
-    get_all_latest_memory,
     get_autopilot_status,
     get_cash_flow_history,
     get_day_equity_baseline,
@@ -127,7 +124,6 @@ def load_data(env):
             "equity_history": get_equity_history(cur, env, 7),
             "day_baseline": get_day_equity_baseline(cur, env),
             "latest_snapshot": get_latest_equity_snapshot(cur, env),
-            "memory": get_all_latest_memory(cur),
         }
 
 
@@ -151,45 +147,20 @@ def save_settings(**fields):
         conn.commit()
 
 
-# On Windows the dashboard runs on the same machine as the autopilot and can
-# spawn/kill the process directly. Under Docker (Linux) they are separate
-# containers: liveness comes from the DB heartbeat alone, and start/stop is
-# done with docker compose on the host — the buttons are hidden there.
-IS_WINDOWS = sys.platform == "win32"
-
-
-def _pid_is_python(pid) -> bool:
-    """Windows-only: check a PID still belongs to a python process, so a
-    stale heartbeat row can't make the Stop button kill an unrelated process
-    that reused the PID.
-    """
-    try:
-        out = subprocess.run(
-            ["tasklist", "/FI", f"PID eq {pid}", "/FO", "CSV", "/NH"],
-            capture_output=True, text=True, timeout=10,
-        ).stdout
-        return "python" in out.lower()
-    except Exception:
-        return False
-
-
-def autopilot_state(status, interval_seconds):
-    """('running'|'stopped'|'stale', detail) from the heartbeat row. The
-    autopilot heartbeats every cycle, every 15s while paused, and every 60s
-    while retrying an unreachable Webull — so a heartbeat older than two scan
-    intervals (min 3 minutes) means it's gone.
+def autopilot_state(status):
+    """('running'|'stopped', detail) from the heartbeat row. The autopilot
+    heartbeats every 60s (also while paused or retrying an unreachable
+    Webull), so anything older than 3 minutes means it's gone.
     """
     if not status or not status["last_scan_at"]:
         return "stopped", "never started"
     age = (dt.datetime.now(dt.timezone.utc) - status["last_scan_at"]).total_seconds()
-    if age <= max(interval_seconds * 2, 180):
-        return "running", f"pid {status['pid']}, last heartbeat {int(age)}s ago"
-    if IS_WINDOWS and status["pid"] and _pid_is_python(status["pid"]):
-        return "stale", f"process alive but no heartbeat for {int(age)}s"
+    if age <= 180:
+        return "running", f"last heartbeat {int(age)}s ago"
     return "stopped", f"last seen {status['last_scan_at']:%Y-%m-%d %H:%M:%S} UTC"
 
 
-env = st.sidebar.radio("Environment", ["test", "my"], index=0 if os.environ.get("WEBULL_ENV", "test") == "test" else 1)
+env = st.sidebar.radio("Environment", ["my", "test"], index=0 if os.environ.get("WEBULL_ENV", "my") == "my" else 1)
 
 st.title("Rext TradingBot")
 
@@ -209,8 +180,8 @@ process_env = os.environ.get("WEBULL_ENV", "test")  # the env a UI-started proce
 if controls_error:
     st.sidebar.warning("Controls unavailable — database not reachable.")
 else:
-    state, detail = autopilot_state(status, settings["scan_interval_seconds"])
-    state_badge = {"running": "🟢 Running", "paused": "🟢 Running", "stale": "🟡 Stale", "stopped": "⚪ Stopped"}[state]
+    state, detail = autopilot_state(status)
+    state_badge = {"running": "🟢 Running", "stopped": "⚪ Stopped"}[state]
     if state == "running" and settings["paused"]:
         state_badge = "⏸️ Paused"
     st.sidebar.write(f"**{state_badge}**  \n{detail}")
@@ -239,118 +210,70 @@ else:
             with get_connection() as conn, conn.cursor() as cur:
                 confirm_live_session(cur, pending_confirmation["nonce"])
                 conn.commit()
-            st.success("Confirmed — the autopilot is starting its scan loop.")
+            st.success("Confirmed — the autopilot is starting.")
             st.rerun()
 
-    # Operational errors the operator must know about (e.g. Gemini quota
-    # exhausted) — banner on the main page, not buried in the sidebar.
+    # Operational errors the operator must know about (Webull unreachable, a
+    # failed rebalance, the equity-floor kill switch) — on the main page.
     if status and status.get("last_error") and status.get("last_error_at"):
         error_age = (dt.datetime.now(dt.timezone.utc) - status["last_error_at"]).total_seconds()
         if error_age < 3600:
             st.error(
-                f"⚠️ **Bot problem {int(error_age // 60)} min ago:** {status['last_error']}\n\n"
-                "If this is a Gemini quota error: free-tier quotas reset on a per-minute/per-day "
-                "schedule — the bot keeps scanning and will resume deciding once the quota clears. "
-                "No restart needed.",
+                f"⚠️ **Bot problem {int(error_age // 60)} min ago:** {status['last_error']}",
                 icon="🚦",
             )
 
-    if state in ("stopped", "stale"):
-        if not IS_WINDOWS:
-            st.sidebar.caption(
-                "Autopilot runs as its own Docker container here — start it with "
-                "`docker compose up -d autopilot` on the server (and `docker attach "
-                "rext-autopilot` to answer the live confirmation when WEBULL_ENV=my)."
-            )
-        elif process_env == "my":
-            st.sidebar.info(
-                'WEBULL_ENV=my — start the autopilot from a terminal instead '
-                '(`python autopilot.py`) so you can answer the typed live-trading '
-                "confirmation. The UI can't do that step for you."
-            )
-        elif st.sidebar.button("▶ Start autopilot", use_container_width=True):
-            log_path = os.path.join(PROJECT_ROOT, "autopilot.log")
-            with open(log_path, "ab") as log:
-                subprocess.Popen(
-                    [os.path.join(PROJECT_ROOT, ".venv", "Scripts", "python.exe"), "autopilot.py"],
-                    cwd=PROJECT_ROOT, stdout=log, stderr=log,
-                    creationflags=subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.DETACHED_PROCESS,
-                )
-            st.sidebar.success("Autopilot starting — status updates on next refresh.")
-    else:
-        if settings["paused"]:
-            if st.sidebar.button("⏵ Resume trading", use_container_width=True):
-                save_settings(paused=False)
-                st.rerun()
-        else:
-            if st.sidebar.button("⏸ Pause trading", use_container_width=True):
-                save_settings(paused=True)
-                st.rerun()
-        if IS_WINDOWS:
-            if st.sidebar.button("⏹ Stop autopilot", use_container_width=True):
-                if status and status["pid"] and _pid_is_python(status["pid"]):
-                    subprocess.run(["taskkill", "/PID", str(status["pid"]), "/F"], capture_output=True)
-                    st.sidebar.success("Autopilot stopped.")
-                else:
-                    st.sidebar.warning("Process not found — it may have already exited.")
-                st.rerun()
-        else:
-            st.sidebar.caption("To stop the process entirely: `docker compose stop autopilot` on the server. Pause halts trading without stopping it.")
+    if state == "stopped":
+        st.sidebar.caption("The autopilot runs as a Render background worker — restart it from the Render dashboard.")
+    elif settings["paused"]:
+        if st.sidebar.button("⏵ Resume trading", use_container_width=True):
+            save_settings(paused=False)
+            st.rerun()
+    elif st.sidebar.button("⏸ Pause trading", use_container_width=True):
+        save_settings(paused=True)
+        st.rerun()
 
     st.sidebar.button("🔄 Refresh status", use_container_width=True)  # any click reruns the script
 
 # --- Bot settings ------------------------------------------------------------
 if not controls_error:
-    with st.expander("⚙️ Bot settings", expanded=False):
+    with st.expander("⚙️ Strategy & risk settings", expanded=False):
         st.caption(
-            "Saved to the database and picked up by the autopilot at the start of its next "
-            "scan cycle — no restart needed. The test/live switch is intentionally not here: "
-            "that requires a .env change and a typed confirmation in the terminal."
+            "Saved to the database and used at the next daily rebalance (15:45 New York time) — "
+            "no restart needed. Strategy: TQQQ/UPRO only while the Nasdaq-100/S&P 500 are above "
+            "their 200-day average, sized down when markets are volatile, cash otherwise."
         )
         with st.form("bot_settings"):
-            watchlist_input = st.text_input(
-                "Watchlist (comma-separated tickers)", value=settings["watchlist"],
-                help="US-listed tickers the autopilot scans, e.g. AAPL, MSFT, NVDA",
+            tv_input = st.slider(
+                "Risk level (target volatility)", min_value=0.10, max_value=0.40,
+                value=float(settings["target_vol"]), step=0.05,
+                help="Backtest 1999-2026 worst drop from peak: ~-28% at 0.20, ~-34% at 0.25, "
+                     "~-38% at 0.30. Higher = more invested in the 3x funds = bigger swings both ways.",
             )
-            st.caption(
-                f"Auto-managed by the Sunday research pass (capped at {settings['watchlist_max_size']} new "
-                "picks/week — see below) — manual edits here are overwritten at the next run. Tickers with "
-                "an open position are always kept regardless of the cap."
+            floor_input = st.number_input(
+                "Kill switch: pause if account value falls below ($, 0 = off)", min_value=0.0,
+                value=float(settings["equity_floor"] or 0), step=10.0,
             )
-            interval_input = st.number_input(
-                "Scan interval (seconds)", min_value=60, max_value=86400,
-                value=int(settings["scan_interval_seconds"]), step=60,
-            )
-            c1, c2, c3, c4 = st.columns(4)
+            c1, c2, c3 = st.columns(3)
             max_pos_input = c1.number_input(
-                "Max $ per ticker", min_value=1.0, value=float(settings["max_position_value"]), step=100.0,
+                "Max $ per ticker", min_value=1.0, value=float(settings["max_position_value"]), step=50.0,
             )
             max_exp_input = c2.number_input(
                 "Max exposure (fraction of equity)", min_value=0.01, max_value=1.0,
                 value=float(settings["max_exposure_pct"]), step=0.05,
             )
             max_loss_input = c3.number_input(
-                "Max daily loss ($)", min_value=1.0, value=float(settings["max_daily_loss"]), step=50.0,
-            )
-            max_watchlist_input = c4.number_input(
-                "Watchlist cap (new picks/week)", min_value=1, max_value=20,
-                value=int(settings["watchlist_max_size"]), step=1,
-            )
-            prompt_input = st.text_area(
-                "Strategy prompt (sent to Gemini)", value=settings["system_prompt"] or "", height=120,
-                placeholder="Leave empty to use the built-in conservative default prompt.",
+                "Max daily realized loss ($)", min_value=1.0, value=float(settings["max_daily_loss"]), step=10.0,
             )
             if st.form_submit_button("Save settings"):
                 save_settings(
-                    watchlist=",".join(t.strip().upper() for t in watchlist_input.split(",") if t.strip()),
-                    scan_interval_seconds=int(interval_input),
+                    target_vol=tv_input,
+                    equity_floor=floor_input or None,
                     max_position_value=max_pos_input,
                     max_exposure_pct=max_exp_input,
                     max_daily_loss=max_loss_input,
-                    watchlist_max_size=int(max_watchlist_input),
-                    system_prompt=prompt_input.strip() or None,
                 )
-                st.success("Saved — the autopilot will use these from its next cycle.")
+                st.success("Saved — used from the next daily rebalance.")
 
 data = None
 db_error = None
@@ -362,7 +285,7 @@ except Exception as exc:  # noqa: BLE001 — dashboard should degrade, not crash
 if db_error:
     st.warning(f"Database not reachable ({env}): {db_error}\n\nShowing an empty dashboard until Postgres is up.")
     data = {"positions": [], "decisions": [], "trades": [], "realized_pnl": 0, "cash_flow": [],
-            "equity_history": [], "day_baseline": None, "latest_snapshot": None, "memory": []}
+            "equity_history": [], "day_baseline": None, "latest_snapshot": None}
 
 positions = data["positions"]
 decisions = data["decisions"]
@@ -496,30 +419,6 @@ if decisions:
 else:
     st.info(f"No decisions logged yet ({env}).")
 
-# --- Market memory -------------------------------------------------------------
-st.subheader("Market memory")
-st.caption(
-    "Research notes shown to the decision engine as background context — never a source of hard "
-    "rules. The regime filter and risk layer bind regardless of what memory says."
-)
-memory_rows = data.get("memory") or []
-if memory_rows:
-    SENTIMENT_ICON = {"bullish": "🟢", "bearish": "🔴", "neutral": "⚪", "mixed": "🟡"}
-    for row in memory_rows:
-        icon = SENTIMENT_ICON.get(row.get("sentiment"), "")
-        label = row["ticker"] or "Macro / global"
-        with st.expander(f"{icon} {label} — {row['category']} ({row['created_at']:%Y-%m-%d})"):
-            st.write(row["summary"])
-            if row.get("detail"):
-                st.caption(row["detail"])
-            sources = row.get("sources") or []
-            if sources:
-                st.write("Sources: " + ", ".join(
-                    f"[{s.get('title') or s.get('url')}]({s['url']})" for s in sources if s.get("url")
-                ))
-else:
-    st.info("No research notes yet.")
-
 # --- Chat -------------------------------------------------------------------
 st.divider()
 st.subheader("Ask about your bot")
@@ -532,7 +431,7 @@ for role, text in st.session_state.chat_history:
     with st.chat_message(role):
         st.write(text)
 
-question = st.chat_input("e.g. why did it HOLD on AAPL yesterday?")
+question = st.chat_input("e.g. why did it sell UPRO last week?")
 if question:
     st.session_state.chat_history.append(("user", question))
     with st.chat_message("user"):
@@ -549,7 +448,7 @@ if question:
         chat_settings = dict(settings) if settings else {}
         autopilot_running = None
         if not controls_error and settings:
-            chat_state, chat_detail = autopilot_state(status, settings["scan_interval_seconds"])
+            chat_state, chat_detail = autopilot_state(status)
             autopilot_running = f"{chat_state} ({chat_detail})"
         context_json = json.dumps(
             {

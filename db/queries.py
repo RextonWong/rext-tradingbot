@@ -24,21 +24,6 @@ def get_recent_decisions(cur, env, limit=20):
     return cur.fetchall()
 
 
-def get_recent_fills_for_ticker(cur, env, ticker, hours=24):
-    """This ticker's fills in the last N hours, newest first — drives the
-    anti-churn cooldowns and is shown to the decision engine so it knows it
-    just traded this instrument.
-    """
-    cur.execute(
-        "SELECT side, quantity, price, realized_pnl, filled_at FROM trades "
-        "WHERE env = %s AND ticker = %s AND status IN ('filled', 'partial') "
-        "AND filled_at > now() - make_interval(hours => %s) "
-        "ORDER BY filled_at DESC",
-        (env, ticker, hours),
-    )
-    return cur.fetchall()
-
-
 def get_recent_trades(cur, env, limit=20):
     cur.execute(
         "SELECT created_at, filled_at, ticker, side, quantity, price, status, realized_pnl "
@@ -238,7 +223,7 @@ def update_settings(cur, **fields):
     allowed = {
         "watchlist", "scan_interval_seconds", "max_position_value",
         "max_exposure_pct", "max_daily_loss", "paused", "system_prompt",
-        "watchlist_max_size",
+        "watchlist_max_size", "target_vol", "equity_floor",
     }
     unknown = set(fields) - allowed
     if unknown:
@@ -376,76 +361,29 @@ def get_equity_history(cur, env, days=7):
     return cur.fetchall()
 
 
-def upsert_market_memory(cur, *, ticker, category, summary, detail=None, sentiment=None, sources=None):
-    """Insert a fresh research note. Old notes for the same (ticker,
-    category) are not deleted — get_latest_memory only reads the newest, but
-    history stays queryable (e.g. for a future 'sentiment over time' view).
+def rebalance_done_today(cur, env, model, day):
+    """Whether the strategy already made its once-a-day decision for this
+    (America/New_York) trading day — so a restart near the close can't
+    trade the same day twice.
     """
     cur.execute(
-        "INSERT INTO market_memory (ticker, category, summary, detail, sentiment, sources) "
-        "VALUES (%s, %s, %s, %s, %s, %s) RETURNING id",
-        (ticker, category, summary, detail, sentiment, Json(sources or [])),
-    )
-    return cur.fetchone()["id"]
-
-
-def get_latest_memory_for_ticker(cur, ticker, max_age_days=14):
-    """All notes for one ticker within max_age_days, newest first. Not
-    collapsed to one-per-category — a single research pass routinely
-    produces several distinct notes under the same category (e.g. multiple
-    'macro' notes on different topics), and each is independent
-    information, not a sequential update superseding the others. Old
-    memory isn't shown to the decision engine at all — stale research is
-    worse than no research.
-    """
-    cur.execute(
-        "SELECT category, summary, sentiment, created_at "
-        "FROM market_memory WHERE ticker = %s AND created_at > now() - make_interval(days => %s) "
-        "ORDER BY created_at DESC",
-        (ticker, max_age_days),
-    )
-    return cur.fetchall()
-
-
-def get_latest_macro_memory(cur, max_age_days=14):
-    """All global/macro notes (ticker IS NULL) within max_age_days, newest
-    first — see get_latest_memory_for_ticker for why these aren't collapsed
-    to one-per-category.
-    """
-    cur.execute(
-        "SELECT category, summary, sentiment, created_at "
-        "FROM market_memory WHERE ticker IS NULL AND created_at > now() - make_interval(days => %s) "
-        "ORDER BY created_at DESC",
-        (max_age_days,),
-    )
-    return cur.fetchall()
-
-
-def memory_note_exists(cur, ticker, category, summary):
-    """Whether this exact (ticker, category, summary) triple has already
-    been stored, any age — used only to dedupe re-ingesting the same
-    weekly research JSON on every autopilot restart. Checking exact content
-    (rather than "matches the single newest row for this ticker+category")
-    matters because a research pass routinely writes several distinct notes
-    under the same category — comparing against just the newest one would
-    make the others look "changed" every time and reinsert them forever.
-    """
-    cur.execute(
-        "SELECT 1 FROM market_memory WHERE ticker IS NOT DISTINCT FROM %s AND category = %s AND summary = %s LIMIT 1",
-        (ticker, category, summary),
+        "SELECT 1 FROM decisions WHERE env = %s AND model = %s "
+        "AND (created_at AT TIME ZONE 'America/New_York')::date = %s LIMIT 1",
+        (env, model, day),
     )
     return cur.fetchone() is not None
 
 
-def get_all_latest_memory(cur, max_age_days=14):
-    """Every note within max_age_days, for the dashboard's Market Memory
-    section — see get_latest_memory_for_ticker for why these aren't
-    collapsed to one-per-(ticker,category).
-    """
+def load_webull_token(cur):
+    cur.execute("SELECT content FROM webull_token WHERE id = 1")
+    row = cur.fetchone()
+    return row["content"] if row else None
+
+
+def save_webull_token(cur, content):
     cur.execute(
-        "SELECT ticker, category, summary, detail, sentiment, sources, created_at "
-        "FROM market_memory WHERE created_at > now() - make_interval(days => %s) "
-        "ORDER BY ticker NULLS FIRST, created_at DESC",
-        (max_age_days,),
+        "INSERT INTO webull_token (id, content, updated_at) VALUES (1, %s, now()) "
+        "ON CONFLICT (id) DO UPDATE SET content = EXCLUDED.content, updated_at = now() "
+        "WHERE webull_token.content IS DISTINCT FROM EXCLUDED.content",
+        (content,),
     )
-    return cur.fetchall()

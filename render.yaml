@@ -1,64 +1,62 @@
-# Render blueprint: Postgres + autopilot worker + dashboard.
-# Deploy: push this repo to GitHub, then Render Dashboard -> New -> Blueprint
-# -> select the repo. Render creates everything below and prompts for the
-# sync:false secrets. See RENDER_DEPLOY.md for the walkthrough.
+# Render blueprint: autopilot worker + dashboard. The database is Supabase
+# (Postgres), not a Render database — DATABASE_URL is Supabase's SESSION
+# pooler connection string (port 5432; the autopilot's single-instance
+# advisory lock needs session mode). See RENDER_DEPLOY.md.
 #
-# Cost note: worker + dashboard on "starter" + basic Postgres is ~$21/mo. To
-# save $7/mo you can delete the dashboard service and run the dashboard
-# locally against the database's EXTERNAL connection string instead — the
-# confirm-live button works the same from a local dashboard.
-
-databases:
-  - name: rext-tradingbot-db
-    plan: basic-256mb
-    databaseName: rext_tradingbot
-    user: rext
+# Cost: the worker on "starter" is ~$7/mo (Render has no free background
+# workers); the dashboard runs on the free web plan; Supabase free tier.
+# Region: Singapore, the closest Render region to the Supabase project
+# (ap-south-1, Mumbai).
 
 services:
   - type: worker
     name: rext-autopilot
     runtime: docker
+    region: singapore
     plan: starter
     dockerfilePath: ./Dockerfile
     dockerCommand: python autopilot.py
     autoDeployTrigger: commit
     envVars:
       - key: DATABASE_URL
-        fromDatabase:
-          name: rext-tradingbot-db
-          property: connectionString
+        sync: false            # Supabase session-pooler URI, ?sslmode=require
       - key: WEBULL_ENV
-        value: test            # flip to "my" in the Render env settings when going live
+        value: my
+      - key: AUTOPILOT_DRY_RUN
+        value: "1"             # "0" = place REAL orders. Change deliberately, in the Render env tab.
+      - key: AUTOPILOT_AUTO_CONFIRM_LIVE
+        value: "1"             # owner's choice (2026-10-13): restarts/deploys don't wait for a click; Telegram is notified instead
       - key: WEBULL_APP_KEY
         sync: false
       - key: WEBULL_APP_SECRET
         sync: false
-      - key: GOOGLE_API_KEY
-        sync: false
       - key: WEBULL_ACCOUNT_ID
         sync: false            # optional; skips the account-list lookup
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: TELEGRAM_CHAT_ID
+        sync: false
 
   - type: web
     name: rext-dashboard
     runtime: docker
-    plan: free   # sleeps after ~15 min idle, ~30-60s cold start — acceptable for a control panel
+    region: singapore
+    plan: free   # sleeps after ~15 min idle, ~30-60s cold start — fine for a control panel
     dockerfilePath: ./Dockerfile
     dockerCommand: sh -c "streamlit run ui/dashboard.py --server.address 0.0.0.0 --server.port $PORT --server.headless true"
     autoDeployTrigger: commit
     envVars:
       - key: DATABASE_URL
-        fromDatabase:
-          name: rext-tradingbot-db
-          property: connectionString
+        sync: false
       - key: WEBULL_ENV
-        value: test            # keep in sync with the worker's value
+        value: my
       - key: WEBULL_APP_KEY
         sync: false
       - key: WEBULL_APP_SECRET
         sync: false
-      - key: GOOGLE_API_KEY
-        sync: false
       - key: WEBULL_ACCOUNT_ID
         sync: false
+      - key: GOOGLE_API_KEY
+        sync: false            # optional: only the dashboard's read-only chat uses Gemini
       - key: DASHBOARD_PASSWORD
         sync: false            # REQUIRED: the dashboard URL is public

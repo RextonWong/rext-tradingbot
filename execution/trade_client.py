@@ -14,7 +14,7 @@ from decimal import Decimal
 
 from webull.trade.trade_client import TradeClient
 
-from data.webull_client import build_api_client
+from data.webull_client import build_api_client, save_token_to_db
 
 
 class InvalidEnvError(Exception):
@@ -40,7 +40,9 @@ def _current_env() -> str:
 
 def build_trade_client() -> TradeClient:
     _current_env()
-    return TradeClient(build_api_client())
+    client = TradeClient(build_api_client())
+    save_token_to_db()
+    return client
 
 
 def get_balance_summary(account_id: str, trade_client: TradeClient | None = None) -> dict:
