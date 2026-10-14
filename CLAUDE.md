@@ -95,6 +95,12 @@ the dashboard's optional read-only chat (`engine/chat.py`).
    Telegram summary. Decision rows are committed BEFORE each order, and
    `rebalance_done_today` keys off them, so a crash after an order can't
    cause a duplicate order on retry. Errors alert Telegram once per day.
+   On every worker start, `startup_check` runs the same plan immediately
+   as an always-dry run (decisions labelled `rules:regime_vol_v1:startup-check`,
+   never counted as the day's rebalance) and Telegrams it — so a deploy
+   proves the pipeline in minutes. It caught the SDK 3.x bars-shape break
+   on 2026-10-14. A missing index-bars fetch aborts the run before any
+   order (never "sell leftovers, buy nothing").
 6. **Audit** (`db/`) — every sleeve's decision each day (including HOLDs,
    vetoes, dry runs; `decisions.model = 'rules:regime_vol_v1'`) and every
    trade.
@@ -148,6 +154,10 @@ the dashboard's optional read-only chat (`engine/chat.py`).
   order within a rebalance so sells free room for the buys after them.
 
 ## Conventions
+- `requirements.txt` is pinned. `webull-openapi-python-sdk` stays at
+  2.0.12 (the version the order/fill code is verified against) — an
+  unpinned Render build pulled 3.0.3, whose response shapes differ.
+  Upgrade deliberately, re-verify, then bump the pin.
 - All monetary values as Decimal, never float (strategy weights/vol are
   float analytics; converted to Decimal for dollar targets).
 - All timestamps UTC in storage; trading-day logic uses America/New_York.
