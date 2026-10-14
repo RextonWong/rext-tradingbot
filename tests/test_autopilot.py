@@ -266,3 +266,56 @@ def test_bars_fetch_retries_and_reports_non_200(monkeypatch, capsys):
     assert bars_mod.get_daily_bars(["QQQ"], 260) == {"QQQ": [{"close": "1"}]}
     assert len(calls) == 3
     assert "HTTP 429" in capsys.readouterr().out
+
+
+class _FakeConn:
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *a):
+        return False
+
+    def cursor(self):
+        return self
+
+    def commit(self):
+        pass
+
+    connection = property(lambda self: self)
+
+
+def _startup(monkeypatch, tc, bars):
+    sent = []
+    quotes = {"QQQ": _quote(130), "SPY": _quote(130), "TQQQ": _quote(50), "UPRO": _quote(80), "AAPL": _quote(400)}
+    monkeypatch.setattr(ap, "get_connection", lambda: _FakeConn())
+    monkeypatch.setattr(ap, "load_settings", lambda cur: _settings())
+    monkeypatch.setattr(ap, "notify_telegram", lambda msg: sent.append(msg))
+    monkeypatch.setattr(ap, "get_quotes", lambda tickers: {t: quotes[t] for t in tickers if t in quotes})
+    monkeypatch.setattr(ap, "get_daily_bars", lambda tickers, n: bars)
+    monkeypatch.setattr(ap, "run_rebalance", lambda *a, **kw: _orig(*a, **{**kw, "quotes_fn": ap.get_quotes,
+                                                                             "bars_fn": ap.get_daily_bars, "today": TODAY}))
+    return sent
+
+
+_orig = ap.run_rebalance
+
+
+def test_startup_check_is_always_dry_and_never_counts_as_the_days_run(db, monkeypatch):
+    monkeypatch.setenv("AUTOPILOT_DRY_RUN", "0")   # even in LIVE mode
+    tc = _FakeTradeClient(cash="100.00", market_value="200.00",
+                          positions=[{"symbol": "AAPL", "quantity": "0.5", "cost_price": "300"}])
+    sent = _startup(monkeypatch, tc, {"QQQ": _uptrend_bars(), "SPY": _uptrend_bars()})
+    ap.startup_check("my", "acct-1", tc)
+    assert tc.order_v3.calls == []
+    assert db.decisions and all(d["model"] == ap.STARTUP_CHECK_MODEL for d in db.decisions)
+    assert len(sent) == 1 and "Startup check (dry run)" in sent[0] and "would BUY" in sent[0]
+
+
+def test_startup_check_failure_alerts_with_the_reason_and_does_not_raise(db, monkeypatch):
+    import data.bars as bars_mod
+    monkeypatch.setitem(bars_mod.LAST_ERRORS, "QQQ", "HTTP 429: TOO_MANY_REQUESTS")
+    tc = _FakeTradeClient(cash="300.00")
+    sent = _startup(monkeypatch, tc, {"QQQ": [], "SPY": _uptrend_bars()})
+    ap.startup_check("my", "acct-1", tc)
+    assert len(sent) == 1 and "FAILED" in sent[0] and "HTTP 429" in sent[0]
+    assert tc.order_v3.calls == []

@@ -37,7 +37,7 @@ from dotenv import load_dotenv
 
 load_dotenv()
 
-from data.bars import get_daily_bars
+from data.bars import LAST_ERRORS as BAR_ERRORS, get_daily_bars
 from data.indicators import has_implausible_gap
 from data.quotes import get_quotes
 from db.connection import acquire_autopilot_lock, get_connection, lock_still_held
@@ -73,6 +73,7 @@ from risk.checks import AccountState, ProposedOrder, RiskLimits, RiskStatus, che
 from strategy.regime_vol import SLEEVES, OrderIntent, SleeveSignal, plan_orders, sleeve_signal
 
 MODEL_NAME = "rules:regime_vol_v1"   # decisions.model for every strategy decision
+STARTUP_CHECK_MODEL = MODEL_NAME + ":startup-check"  # never counts as the day's rebalance
 NY = ZoneInfo("America/New_York")
 DECISION_START = dt.time(15, 45)
 DECISION_END = dt.time(15, 58)       # orders must be in before the 16:00 close
@@ -307,7 +308,8 @@ def _order_quantity(intent: OrderIntent, prices: QuotePrices, broker: dict[str, 
 
 
 def run_rebalance(env, account_id, trade_client, cur, settings: Settings, dry_run: bool,
-                  quotes_fn=get_quotes, bars_fn=get_daily_bars, today: dt.date | None = None) -> str | None:
+                  quotes_fn=get_quotes, bars_fn=get_daily_bars, today: dt.date | None = None,
+                  model: str = MODEL_NAME, title: str = "Rext TradingBot") -> str | None:
     """The once-a-day decision. Returns the summary text, or None when the
     market looks closed (stale quotes) so the caller tries again next loop.
     """
@@ -343,7 +345,8 @@ def run_rebalance(env, account_id, trade_client, cur, settings: Settings, dry_ru
         # turn the account into cash with nothing bought (what the first
         # Render dry run on 2026-10-13 would have done). Raising makes the
         # loop retry next minute inside the window, with one Telegram alert.
-        raise AutopilotConfigError(f"no daily bars from Webull for {', '.join(missing)} — not trading on missing data")
+        detail = "; ".join(f"{sym}: {BAR_ERRORS.get(sym, 'empty response')}" for sym in missing)
+        raise AutopilotConfigError(f"no daily bars from Webull ({detail}) — not trading on missing data")
     signals: list[SleeveSignal] = []
     lines = []
     for sleeve in SLEEVES:
@@ -354,7 +357,7 @@ def run_rebalance(env, account_id, trade_client, cur, settings: Settings, dry_ru
             sig = sleeve_signal(sleeve, closes, holdings.get(sleeve.asset, Decimal(0)) > 0, settings.target_vol)
         if sig is None:
             reason = f"{sleeve.signal}: not enough clean history ({len(sb)} bars) — {sleeve.asset} left untouched"
-            insert_decision(cur, env=env, model=MODEL_NAME, ticker=sleeve.asset, action="HOLD",
+            insert_decision(cur, env=env, model=model, ticker=sleeve.asset, action="HOLD",
                             proposed_size=Decimal(0), confidence=Decimal(1), reasoning=reason,
                             risk_flags=["data_problem"], raw_response={"bars": len(sb)}, status="approved")
             lines.append("⚠️ " + reason)
@@ -366,7 +369,7 @@ def run_rebalance(env, account_id, trade_client, cur, settings: Settings, dry_ru
     acted_on = {i.ticker for i in intents}
     for sig in signals:
         if sig.sleeve.asset not in acted_on:
-            insert_decision(cur, env=env, model=MODEL_NAME, ticker=sig.sleeve.asset, action="HOLD",
+            insert_decision(cur, env=env, model=model, ticker=sig.sleeve.asset, action="HOLD",
                             proposed_size=Decimal(0), confidence=Decimal(1),
                             reasoning=sig.reason + " — within rebalance threshold, no trade",
                             risk_flags=["dry_run"] if dry_run else [], raw_response=_signal_json(sig),
@@ -393,7 +396,7 @@ def run_rebalance(env, account_id, trade_client, cur, settings: Settings, dry_ru
         check = check_order(ProposedOrder(intent.ticker, intent.side, qty, p.mid), account, settings.limits)
         sig = next((s for s in signals if s.sleeve.asset == intent.ticker), None)
         decision_id = insert_decision(
-            cur, env=env, model=MODEL_NAME, ticker=intent.ticker, action=intent.side, proposed_size=qty,
+            cur, env=env, model=model, ticker=intent.ticker, action=intent.side, proposed_size=qty,
             confidence=Decimal(1), reasoning=intent.reason, risk_flags=["dry_run"] if dry_run else [],
             raw_response={"notional": str(intent.notional), "sell_all": intent.sell_all,
                           **(_signal_json(sig) if sig else {})},
@@ -413,7 +416,7 @@ def run_rebalance(env, account_id, trade_client, cur, settings: Settings, dry_ru
                                      intent.side, check.approved_size, p)
         cur.connection.commit()
 
-    header = f"📊 Rext TradingBot {today}{' — DRY RUN, no orders placed' if dry_run else ''}"
+    header = f"📊 {title} {today}{' — DRY RUN, no orders placed' if dry_run else ''}"
     body = [header, f"Equity: ${equity:.2f}", *lines]
     body += ["Orders:", *order_lines] if order_lines else ["No trades today."]
     if drift:
@@ -506,6 +509,31 @@ def in_decision_window(now: dt.datetime) -> bool:
     return now.weekday() < 5 and DECISION_START <= now.time() < DECISION_END
 
 
+def startup_check(env, account_id, trade_client) -> None:
+    """Run the full daily plan once, immediately, as a dry run — whatever
+    the live/dry-run setting — and send it to Telegram. Its decision rows
+    use STARTUP_CHECK_MODEL, so it never counts as (or blocks) the real
+    15:45 rebalance. Added 2026-10-14 after the first Render dry run only
+    revealed a data failure at 3:45am; now every deploy proves the whole
+    pipeline works within minutes. Skipped quietly when the market is
+    closed; never raises.
+    """
+    try:
+        with get_connection() as conn, conn.cursor() as cur:
+            summary = run_rebalance(env, account_id, trade_client, cur, load_settings(cur), dry_run=True,
+                                    model=STARTUP_CHECK_MODEL, title="Startup check (dry run)")
+            conn.commit()
+        if summary is None:
+            print("[autopilot] startup check skipped: market closed")
+            return
+        print(summary)
+        notify_telegram(summary)
+    except Exception as exc:  # noqa: BLE001 — a failed check must alert, not kill the worker
+        print(f"[autopilot] startup check FAILED:\n{traceback.format_exc()}")
+        notify_telegram(f"⚠️ Rext TradingBot startup check FAILED — the daily run would fail the same way: "
+                        f"{type(exc).__name__}: {exc}")
+
+
 def main():
     lock = acquire_autopilot_lock()
     if lock is None:
@@ -524,6 +552,7 @@ def main():
     print(f"[autopilot] started: env={env} account={account_id} dry_run={dry_run} "
           f"decision window {DECISION_START:%H:%M}-{DECISION_END:%H:%M} America/New_York")
     notify_telegram(f"Rext TradingBot autopilot up (env={env}, {'DRY RUN' if dry_run else 'LIVE ORDERS'}).")
+    startup_check(env, account_id, trade_client)
 
     first, alerted_on = True, None
     while True:

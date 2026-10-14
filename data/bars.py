@@ -14,6 +14,7 @@ from data.webull_client import build_data_client
 
 FETCH_ATTEMPTS = 3
 RETRY_BACKOFF_SECONDS = 3
+LAST_ERRORS: dict[str, str] = {}  # ticker -> last failure reason, so callers can surface it
 
 
 def _get_bars(tickers: list[str], timespan: str, count: int) -> dict[str, list[dict]]:
@@ -33,10 +34,12 @@ def _get_bars(tickers: list[str], timespan: str, count: int) -> dict[str, list[d
                 body = res.json() if res.status_code == 200 else None
                 if isinstance(body, list) and body:
                     bars[ticker] = body
+                    LAST_ERRORS.pop(ticker, None)
                     break
                 problem = f"HTTP {res.status_code}: {str(res.text)[:200]}"
             except Exception as exc:  # noqa: BLE001 — retried, then reported to the caller as []
                 problem = f"{type(exc).__name__}: {exc}"
+            LAST_ERRORS[ticker] = problem
             print(f"[bars] {ticker}: {timespan} history fetch attempt {attempt}/{FETCH_ATTEMPTS} failed ({problem})")
             if attempt < FETCH_ATTEMPTS:
                 time.sleep(RETRY_BACKOFF_SECONDS * attempt)
