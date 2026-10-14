@@ -1,103 +1,117 @@
 import math
 from decimal import Decimal
 
-from strategy.regime_vol import (
+import pytest
+
+from strategy.trend_parity import (
+    ASSETS,
     BAND,
-    SLEEVES,
-    Sleeve,
+    CASH_FUND,
+    COV_WINDOW,
+    MAX_INVESTED,
+    SMA_DAYS,
+    AssetSignal,
+    Plan,
+    daily_returns,
+    in_trend,
     needs_rebalance,
     plan_orders,
-    realized_vol,
-    sleeve_signal,
+    target_weights,
 )
 
-QQQ = Sleeve(signal="QQQ", asset="TQQQ", leverage=3, allocation=0.5)
+
+def _flat(level=100.0, n=SMA_DAYS):
+    return [level] * n
 
 
-def _series(level_before: float, last: float, n: int = 220, wiggle: float = 0.0) -> list[float]:
-    """n-1 closes alternating +/- wiggle around level_before, then `last`."""
-    closes = [level_before * (1 + (wiggle if i % 2 else -wiggle)) for i in range(n - 1)]
-    return closes + [last]
+def _wiggle(vol_step, n=COV_WINDOW, phase=0):
+    """Returns alternating +/- vol_step (a fund whose daily vol we control)."""
+    return [vol_step if (i + phase) % 2 else -vol_step for i in range(n)]
 
 
-def test_realized_vol_matches_hand_computation():
-    closes = [100, 101, 100, 101, 100, 101]
-    rets = [closes[i] / closes[i - 1] - 1 for i in range(1, 6)]
-    mean = sum(rets) / 5
-    expected = math.sqrt(sum((r - mean) ** 2 for r in rets) / 4) * math.sqrt(252)
-    assert math.isclose(realized_vol(closes, window=5), expected)
-    assert realized_vol(closes[:3], window=5) is None
+def _signals(up):
+    """Underlying closes: 100 flat then today's price; up -> clear the band."""
+    return {a.signal: _flat()[:-1] + [100 * (1 + 2 * BAND) if a.signal in up else 100 * (1 - 2 * BAND)]
+            for a in ASSETS}
 
 
-def test_not_enough_history_returns_none():
-    assert sleeve_signal(QQQ, [100.0] * 150, currently_in=False) is None
+def _rets(**steps):
+    base = {"TQQQ": 0.02, "UPRO": 0.012, "TMF": 0.015, "UGL": 0.01}
+    base.update(steps)
+    return {f: _wiggle(v) for f, v in base.items()}   # same phase: positively correlated
 
 
-def test_enters_only_above_upper_band():
-    sma_ish = 100.0
-    just_above_sma = _series(sma_ish, sma_ish * (1 + BAND / 2), wiggle=0.005)
-    clearly_above = _series(sma_ish, sma_ish * (1 + BAND * 2), wiggle=0.005)
-    assert sleeve_signal(QQQ, just_above_sma, currently_in=False).in_market is False
-    assert sleeve_signal(QQQ, clearly_above, currently_in=False).in_market is True
+def test_in_trend_hysteresis_band():
+    just_above = _flat()[:-1] + [100 * (1 + BAND / 2)]
+    assert in_trend(just_above, currently_in=False)[0] is False   # not enough to enter
+    assert in_trend(just_above, currently_in=True)[0] is True     # but enough to stay
+    just_below = _flat()[:-1] + [100 * (1 - BAND / 2)]
+    assert in_trend(just_below, currently_in=True)[0] is True     # inside the band: stay in
+    assert in_trend(_flat()[:-1] + [100 * (1 - 2 * BAND)], currently_in=True)[0] is False
+    assert in_trend([100.0] * 50, currently_in=False) is None
 
 
-def test_stays_in_until_below_lower_band():
-    dipped_inside_band = _series(100.0, 100.0 * (1 - BAND / 2), wiggle=0.005)
-    broke_band = _series(100.0, 100.0 * (1 - BAND * 2), wiggle=0.005)
-    assert sleeve_signal(QQQ, dipped_inside_band, currently_in=True).in_market is True
-    sig = sleeve_signal(QQQ, broke_band, currently_in=True)
-    assert sig.in_market is False and sig.weight == 0.0
+def test_daily_returns_neutralises_split_jumps():
+    assert daily_returns([100, 101, 50.5, 51]) == pytest.approx([0.01, 0.0, 51 / 50.5 - 1])
 
 
-def _trend(n=221, daily=0.001, wiggle=0.0):
-    return [100 * (1 + daily) ** i * (1 + (wiggle if i % 2 else -wiggle)) for i in range(n)]
+def test_short_history_raises():
+    with pytest.raises(ValueError):
+        target_weights(_signals({"QQQ"}), {"TQQQ": [0.01] * 5}, set())
 
 
-def test_weight_shrinks_as_volatility_rises_and_caps_at_one():
-    calm = sleeve_signal(QQQ, _trend(), currently_in=True, target_vol=0.25)
-    wild = sleeve_signal(QQQ, _trend(wiggle=0.02), currently_in=True, target_vol=0.25)
-    assert calm.weight == 1.0
-    assert 0 < wild.weight < calm.weight
-    assert math.isclose(wild.weight, 0.25 / (3 * wild.vol))
+def test_only_in_trend_funds_get_weight_and_lower_vol_gets_more():
+    plan = target_weights(_signals({"QQQ", "SPY"}), _rets(), set(), target_vol=0.10)
+    w = {s.asset.fund: s.weight for s in plan.signals}
+    assert w["TMF"] == 0 and w["UGL"] == 0
+    assert w["UPRO"] > w["TQQQ"] > 0                     # UPRO is calmer -> bigger risk-parity weight
+    assert plan.portfolio_vol == pytest.approx(0.10, rel=1e-6)
+    assert plan.cash_weight == pytest.approx(MAX_INVESTED - plan.invested)
+
+
+def test_total_investment_is_capped_in_a_cash_account():
+    plan = target_weights(_signals({"QQQ", "SPY", "TLT", "GLD"}), _rets(), set(), target_vol=5.0)
+    assert plan.invested == pytest.approx(MAX_INVESTED)
+    assert plan.cash_weight == pytest.approx(0.0)
+
+
+def test_nothing_in_trend_means_all_cash():
+    plan = target_weights(_signals(set()), _rets(), set())
+    assert plan.invested == 0 and plan.cash_weight == pytest.approx(MAX_INVESTED)
 
 
 def test_needs_rebalance_threshold_and_minimum():
-    assert needs_rebalance(Decimal("0"), Decimal("50")) is True           # exit
-    assert needs_rebalance(Decimal("50"), Decimal("0")) is True           # entry
-    assert needs_rebalance(Decimal("4"), Decimal("0")) is False           # below $5 minimum
-    assert needs_rebalance(Decimal("110"), Decimal("100")) is False       # 10% drift: leave it
-    assert needs_rebalance(Decimal("130"), Decimal("100")) is True        # 30% drift: rebalance
+    assert needs_rebalance(Decimal("0"), Decimal("50")) is True        # exit
+    assert needs_rebalance(Decimal("50"), Decimal("0")) is True        # entry
+    assert needs_rebalance(Decimal("4"), Decimal("0")) is False        # below the $5 minimum
+    assert needs_rebalance(Decimal("110"), Decimal("100")) is False    # 10% drift: leave it
+    assert needs_rebalance(Decimal("130"), Decimal("100")) is True     # 30% drift: rebalance
 
 
-def _sig(sleeve, weight, in_market=True):
-    from strategy.regime_vol import SleeveSignal
-    return SleeveSignal(sleeve, 110.0, 100.0, 0.15, in_market, weight, "test")
+def _plan(weights, cash):
+    sigs = [AssetSignal(a, 110.0, 100.0, weights.get(a.fund, 0) > 0, 0.3, weights.get(a.fund, 0.0)) for a in ASSETS]
+    return Plan(sigs, 0.25, sum(weights.values()), cash)
 
 
-def test_plan_orders_sells_foreign_holdings_first_then_buys():
-    tqqq, upro = SLEEVES
-    orders = plan_orders(Decimal("1000"), {"AAPL": Decimal("200")}, [_sig(tqqq, 0.5), _sig(upro, 1.0)])
-    assert [(o.ticker, o.side) for o in orders] == [("AAPL", "SELL"), ("TQQQ", "BUY"), ("UPRO", "BUY")]
+def test_plan_orders_sells_first_then_buys_then_parks_cash():
+    orders = plan_orders(Decimal("1000"), {"AAPL": Decimal("200")}, _plan({"TQQQ": 0.3, "UPRO": 0.4}, 0.27))
+    assert [(o.ticker, o.side) for o in orders] == [("AAPL", "SELL"), ("TQQQ", "BUY"), ("UPRO", "BUY"), (CASH_FUND, "BUY")]
     assert orders[0].sell_all is True
-    assert orders[1].notional == Decimal("250.00")   # 1000 * 0.5 allocation * 0.5 weight
-    assert orders[2].notional == Decimal("500.00")
+    assert orders[1].notional == Decimal("300.00") and orders[3].notional == Decimal("270.00")
 
 
-def test_plan_orders_exits_whole_position_when_regime_turns():
-    tqqq, upro = SLEEVES
-    orders = plan_orders(Decimal("1000"), {"TQQQ": Decimal("300")}, [_sig(tqqq, 0.0, in_market=False)])
-    assert len(orders) == 1
-    assert (orders[0].ticker, orders[0].side, orders[0].sell_all) == ("TQQQ", "SELL", True)
+def test_plan_orders_exits_and_trims():
+    holdings = {"TQQQ": Decimal("300"), "UPRO": Decimal("500"), CASH_FUND: Decimal("200")}
+    orders = {o.ticker: o for o in plan_orders(Decimal("1000"), holdings, _plan({"UPRO": 0.3}, 0.67))}
+    assert orders["TQQQ"].side == "SELL" and orders["TQQQ"].sell_all is True
+    assert orders["UPRO"].side == "SELL" and orders["UPRO"].notional == Decimal("200.00")
+    assert orders[CASH_FUND].side == "BUY"
 
 
-def test_plan_orders_trims_partially_when_target_drops_past_threshold():
-    tqqq, _ = SLEEVES
-    orders = plan_orders(Decimal("1000"), {"TQQQ": Decimal("500")}, [_sig(tqqq, 0.6)])  # target 300
-    assert (orders[0].side, orders[0].notional, orders[0].sell_all) == ("SELL", Decimal("200.00"), False)
-
-
-def test_plan_orders_leaves_a_sleeve_alone_when_its_signal_is_missing():
-    tqqq, _ = SLEEVES
-    # UPRO held but no UPRO signal (data problem) -> not sold, not treated as foreign
-    orders = plan_orders(Decimal("1000"), {"UPRO": Decimal("400")}, [_sig(tqqq, 0.5)])
-    assert [o.ticker for o in orders] == ["TQQQ"]
+def test_vol_math_matches_hand_computation():
+    rets = _rets(TQQQ=0.02)
+    plan = target_weights(_signals({"QQQ"}), rets, set(), target_vol=0.2)
+    tqqq = next(s for s in plan.signals if s.asset.fund == "TQQQ")
+    xs = rets["TQQQ"][-20:]
+    m = sum(xs) / 20
+    assert tqqq.fund_vol == pytest.approx(math.sqrt(sum((x - m) ** 2 for x in xs) / 19) * math.sqrt(252))

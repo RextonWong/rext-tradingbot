@@ -253,11 +253,11 @@ def test_update_settings_accepts_strategy_fields():
 
 def test_rebalance_done_today_scopes_to_env_model_and_ny_date():
     cur = _FakeCursor(fetchone_results=[{"?column?": 1}, None])
-    assert rebalance_done_today(cur, "my", "rules:regime_vol_v1", "2026-10-13") is True
-    assert rebalance_done_today(cur, "my", "rules:regime_vol_v1", "2026-10-14") is False
+    assert rebalance_done_today(cur, "my", "rules:trend_parity_v1", "2026-10-13") is True
+    assert rebalance_done_today(cur, "my", "rules:trend_parity_v1", "2026-10-14") is False
     sql, params = cur.executed[0]
     assert "America/New_York" in sql
-    assert params == ("my", "rules:regime_vol_v1", "2026-10-13")
+    assert params == ("my", "rules:trend_parity_v1", "2026-10-13")
 
 
 def test_save_webull_token_only_rewrites_when_changed():

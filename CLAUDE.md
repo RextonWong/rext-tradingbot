@@ -4,7 +4,7 @@
 An automated trading bot for a small (~US$280, Oct 2026) Webull account.
 Since 2026-10-13 it is **fully rules-based**: no LLM makes trading
 decisions. Once per trading day, near the US close, it rebalances the
-account to what `strategy/regime_vol.py` says it should hold. It runs on
+account to what `strategy/trend_parity.py` says it should hold. It runs on
 Render (worker + dashboard) against a Supabase Postgres database; nothing
 runs on the owner's laptop anymore.
 
@@ -30,31 +30,50 @@ Options were considered and rejected (one contract ≈ 30% of the account;
 spreads/CSPs out of reach at this size). The owner chose leveraged ETFs,
 but only with a strategy validated by a long backtest first.
 
-**The strategy** (`strategy/regime_vol.py`, pure functions shared by live
-and backtest — fix it once, like `accounting.py`):
-- Two sleeves, 50% of equity each: QQQ→TQQQ, SPY→UPRO.
-- Hold the 3x fund only while the UNDERLYING index is above its 200-day
-  SMA, with a ±2% hysteresis band (enter above SMA×1.02, exit below
-  SMA×0.98).
-- Size = target_vol / (3 × 20-day realized vol of the index), capped at
-  100% of the sleeve. Rest stays cash.
-- Rebalance only when target differs from holding by >25% (relative) and
-  ≥$5. Anything held that isn't TQQQ/UPRO is sold (leftovers from the old
-  strategy). A sleeve with bad/missing data is left untouched for the day.
-- Decided once per NY trading day in the 15:45–15:58 America/New_York
-  window (DST-aware via zoneinfo), using completed daily bars + today's live
-  price as the latest close.
+**The strategy, v1** (2026-10-13, `strategy/regime_vol.py`, now removed):
+TQQQ/UPRO 50/50 sleeves, each held only while QQQ/SPY was above its 200-day
+SMA (±2% band), sized by target_vol / (3 × index vol). Backtest ~11%/yr,
+-34% max DD 1999–2026 at 0.25. Key finding that carried over: a plain
+200-SMA TQQQ rule lost -92% from 1999; volatility-scaled sizing is what
+makes 3x funds survivable.
 
-**Backtest evidence** (`python -m backtest.regime_vol_backtest`; Yahoo
-adjusted closes back to 1999, real TQQQ/UPRO since 2010/2009, simulated 3x
-before with a pessimistic drag; 0.15%/side costs): at target_vol 0.25,
-~11% CAGR / -34% max drawdown 1999–2026, ~18% / -34% since 2010; 11 of 28
-calendar years negative, worst years ≈ -16%. Key finding: a plain 200-SMA
-TQQQ rule (the popular one) lost -92% from 1999 — the vol-targeted sizing
-is what makes the drawdowns survivable, and the risk/return tradeoff is
-smooth across target_vol 0.15–0.40 (not a lucky parameter). Webull bars cap
-at 1,200 days (~4.7 years), which is why the backtest uses Yahoo.
-Expect ~20 trades/year total, long stretches in cash, and losing years.
+**The strategy, v2 — current** (2026-10-14, `strategy/trend_parity.py`,
+pure functions shared by live and backtest — fix it once, like
+`accounting.py`). Chosen in a bake-off the owner asked for ("maximise the
+earning"): 2006–2026 daily backtests of ~15 candidates, leveraged funds
+simulated before inception with ^IRX T-bill financing plus a 1.7%/yr drag
+calibrated so the simulation matches the real funds over their overlap
+(within ~0.5%/yr, slightly pessimistic), split in-sample 2006–2015 vs
+out-of-sample 2016–2026, compared at MATCHED max drawdown (otherwise
+"highest return" just means "most risk"). Research scripts were scratch,
+not committed; `backtest/trend_parity_backtest.py` reproduces the winner.
+- Universe: QQQ→TQQQ, SPY→UPRO, TLT→TMF (3x 20y Treasuries), GLD→UGL (2x
+  gold). Each fund held only while its underlying is above its 200-day SMA
+  (±2% hysteresis; held = currently owned).
+- In-trend funds weighted by inverse 20-day vol of the FUND's returns, then
+  scaled so the 60-day-covariance-predicted portfolio vol = target_vol,
+  total capped at 97% (cash account, no margin). Idle cash → SGOV
+  (T-bills; worth ~+1%/yr vs 0%).
+- Rebalance a ticker only on entry/exit or >25% relative drift (≥$5).
+  Anything else held is sold. Missing/short/split-corrupted history for ANY
+  asset aborts the whole day before any order (retry next minute).
+- Decided once per NY trading day, 15:45–15:58 America/New_York.
+- Results at matched -35% max DD (2006–now): v2 ~19.7%/yr (IS 20.6 / OOS
+  19.3) vs v1 15.7%/yr (IS 11.8 / OOS 19.7) — v2's edge is consistency,
+  v1 leaned on the 2016–26 tech bull. Diversification across stocks, long
+  bonds and gold is what pays: dropping either TMF or UGL lowered Sharpe.
+- Owner's risk level 0.40 (set 2026-10-14, "more aggressive"): ~21%/yr,
+  -39% max DD, 4/21 losing years (2015 -20%, 2018 -27%, 2022 -24%);
+  2026 YTD -3% at the switch. Above ~0.40 the 97% cap binds: returns
+  flatten while DD keeps growing (0.50 → -43%).
+- Rejected: adding small caps (TNA) / emerging markets (EDC) — worse;
+  top-k momentum rotation — decent, less consistent; RSI(2) dip-buying
+  overlay — +2-3%/yr but no gain at matched drawdown; hedgefundie 55/45
+  UPRO/TMF — -74% DD; portfolio-level vol targeting of TQQQ/UPRO alone —
+  worse than v1. Sensitivity: SMA 150/200/250 and band 0–4% all Sharpe
+  0.71–0.83 (200/2% is not a lucky peak).
+- Expect ~45 trades/year (incl. SGOV parking), months where bonds/gold sit
+  out entirely, and losing years.
 
 **Removed** (git history has them): the Gemini decision engine
 (`engine/decision_engine.py`, `engine/schema.py`), the weekly research
@@ -75,7 +94,7 @@ the dashboard's optional read-only chat (`engine/chat.py`).
 - Telegram (`notify.py`) for the daily summary and alerts
 
 ## Architecture
-1. **Strategy** (`strategy/regime_vol.py`) — pure signal + order planning.
+1. **Strategy** (`strategy/trend_parity.py`) — pure signal + order planning.
 2. **Data** (`data/`) — Webull quotes and daily bars; `data/indicators.py`
    keeps only `has_implausible_gap` (unadjusted-split guard on the index
    bars). `data/webull_client.py` also restores/saves the Webull token
@@ -96,19 +115,19 @@ the dashboard's optional read-only chat (`engine/chat.py`).
    `rebalance_done_today` keys off them, so a crash after an order can't
    cause a duplicate order on retry. Errors alert Telegram once per day.
    On every worker start, `startup_check` runs the same plan immediately
-   as an always-dry run (decisions labelled `rules:regime_vol_v1:startup-check`,
+   as an always-dry run (decisions labelled `rules:trend_parity_v1:startup-check`,
    never counted as the day's rebalance) and Telegrams it — so a deploy
    proves the pipeline in minutes. It caught the SDK 3.x bars-shape break
    on 2026-10-14. A missing index-bars fetch aborts the run before any
    order (never "sell leftovers, buy nothing").
-6. **Audit** (`db/`) — every sleeve's decision each day (including HOLDs,
-   vetoes, dry runs; `decisions.model = 'rules:regime_vol_v1'`) and every
+6. **Audit** (`db/`) — every fund's decision each day (including HOLDs,
+   vetoes, dry runs; `decisions.model = 'rules:trend_parity_v1'`, v1 rows are `rules:regime_vol_v1`) and every
    trade.
 7. **Dashboard** (`ui/dashboard.py`) — positions, decisions, P&L, live
    Webull balance, pause/resume, strategy & risk settings (target_vol,
    equity_floor, max $ per ticker, max exposure, max daily loss), confirm
    button for a waiting live session, read-only chat. No order path.
-8. **Backtest** (`backtest/regime_vol_backtest.py`) — same strategy code,
+8. **Backtest** (`backtest/trend_parity_backtest.py`) — same strategy code,
    day-by-day in dollars, never touches Webull. Price cache in
    `backtest/data/` (gitignored, auto-downloaded).
 9. **CLI** (`cli.py`) — positions, decisions, P&L from the DB.
@@ -146,8 +165,10 @@ the dashboard's optional read-only chat (`engine/chat.py`).
   credential: stored in `webull_token` (RLS-locked), `conf/` gitignored.
 
 ## Risk management rules (hard limits — code enforced, not suggestions)
-- Max $ per ticker (`max_position_value`, $250 at launch), max total
-  exposure (`max_exposure_pct`, 0.95), max daily realized loss
+- Max $ per ticker (`max_position_value`, $250 at launch — raise it as the
+  account grows or it will cap the strategy), max total exposure
+  (`max_exposure_pct`, 1.0 since v2: SGOV counts as exposure and v2 targets
+  up to 97% invested + T-bills; 0.95 would resize the buys), max daily realized loss
   (`max_daily_loss`, $40 — blocks new BUYs for the day). All in
   `bot_settings`, editable from the dashboard.
 - Every order passes through `risk/checks.py`. Exposure is re-computed per

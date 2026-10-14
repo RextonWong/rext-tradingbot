@@ -240,15 +240,17 @@ if not controls_error:
     with st.expander("⚙️ Strategy & risk settings", expanded=False):
         st.caption(
             "Saved to the database and used at the next daily rebalance (15:45 New York time) — "
-            "no restart needed. Strategy: TQQQ/UPRO only while the Nasdaq-100/S&P 500 are above "
-            "their 200-day average, sized down when markets are volatile, cash otherwise."
+            "no restart needed. Strategy: TQQQ / UPRO / TMF / UGL, each held only while the Nasdaq-100 / "
+            "S&P 500 / long Treasuries / gold is above its 200-day average, weighted by risk and scaled to "
+            "the risk level below; idle cash sits in SGOV (T-bills)."
         )
         with st.form("bot_settings"):
             tv_input = st.slider(
-                "Risk level (target volatility)", min_value=0.10, max_value=0.40,
+                "Risk level (target volatility)", min_value=0.10, max_value=0.60,
                 value=float(settings["target_vol"]), step=0.05,
-                help="Backtest 1999-2026 worst drop from peak: ~-28% at 0.20, ~-34% at 0.25, "
-                     "~-38% at 0.30. Higher = more invested in the 3x funds = bigger swings both ways.",
+                help="Backtest 2006-2026: ~18%/yr with a -33% worst drop at 0.25, ~21%/yr / -39% at 0.40, "
+                     "~22%/yr / -43% at 0.50. Above ~0.40 the account is nearly fully invested, so returns "
+                     "flatten while drops keep growing.",
             )
             floor_input = st.number_input(
                 "Kill switch: pause if account value falls below ($, 0 = off)", min_value=0.0,

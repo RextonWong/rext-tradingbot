@@ -1,5 +1,5 @@
 """Data sanity checks on raw Webull bars. The strategy math itself lives in
-strategy/regime_vol.py (shared with the backtest).
+strategy/trend_parity.py (shared with the backtest).
 
 Bars arrive NEWEST-FIRST (the Webull API's order — confirmed live).
 """

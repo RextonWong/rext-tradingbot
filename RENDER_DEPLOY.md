@@ -84,7 +84,7 @@ click is needed. To require a dashboard click on every start instead, delete
 | Watch the bot | Worker → Logs, plus the daily Telegram summary |
 | Deploy code changes | `git push`; Render auto-deploys |
 | Stop everything | Suspend the worker in Render |
-| Re-run the backtest | `python -m backtest.regime_vol_backtest --target-vol 0.25` |
+| Re-run the backtest | `python -m backtest.trend_parity_backtest --target-vol 0.40` |
 
 Only one autopilot can ever trade. Every copy, on Render or a laptop pointed
 at the same database, competes for the same Postgres advisory lock, and a

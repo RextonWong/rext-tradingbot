@@ -66,13 +66,40 @@ def _quote(price, age_seconds=5):
             "quote_time": int((time.time() - age_seconds) * 1000)}
 
 
+def _series_bars(closes):
+    """Webull shape, NEWEST first, one bar per day ending yesterday."""
+    n = len(closes)
+    return list(reversed([{"time": f"{(TODAY - dt.timedelta(days=n - i)).isoformat()}T04:00:00.000+0000",
+                           "close": str(c)} for i, c in enumerate(closes)]))
+
+
 def _uptrend_bars(n=230, start=100.0, step=0.1):
-    """Webull shape, NEWEST first, steadily rising, ending yesterday."""
-    bars = []
-    for i in range(n):
-        day = TODAY - dt.timedelta(days=n - i)
-        bars.append({"time": f"{day.isoformat()}T04:00:00.000+0000", "close": str(start + i * step + (0.3 if i % 2 else -0.3))})
-    return list(reversed(bars))
+    return _series_bars([start + i * step + (0.3 if i % 2 else -0.3) for i in range(n)])
+
+
+def _downtrend_bars(n=230):
+    return _series_bars([200 - i * 0.3 for i in range(n)])
+
+
+def _fund_bars(level, wiggle=0.01, n=230):
+    return _series_bars([level * (1 + (wiggle if i % 2 else -wiggle)) for i in range(n)])
+
+
+PRICES = {"QQQ": 130, "SPY": 130, "TLT": 80, "GLD": 120, "TQQQ": 50, "UPRO": 80, "TMF": 30, "UGL": 40,
+          "SGOV": 100, "AAPL": 400}
+
+
+def _quotes(**overrides):
+    return {t: _quote(p) for t, p in {**PRICES, **overrides}.items()}
+
+
+def _bars(up=("QQQ", "SPY"), **overrides):
+    """Stocks trending up, bonds/gold trending down unless told otherwise."""
+    bars = {s: (_uptrend_bars() if s in up else _downtrend_bars()) for s in ("QQQ", "SPY", "TLT", "GLD")}
+    bars.update({"TQQQ": _fund_bars(50, 0.02), "UPRO": _fund_bars(80, 0.012),
+                 "TMF": _fund_bars(30, 0.015), "UGL": _fund_bars(40, 0.01)})
+    bars.update(overrides)
+    return bars
 
 
 @pytest.fixture
@@ -112,8 +139,8 @@ def _settings(**overrides):
 
 
 def _run(tc, settings=None, quotes=None, dry_run=True, bars=None):
-    quotes = quotes or {"QQQ": _quote(130), "SPY": _quote(130), "TQQQ": _quote(50), "UPRO": _quote(80)}
-    bars = bars or {"QQQ": _uptrend_bars(), "SPY": _uptrend_bars()}
+    quotes = quotes or _quotes()
+    bars = bars or _bars()
     return ap.run_rebalance("my", "acct-1", tc, _FakeCursor(), settings or _settings(), dry_run,
                             quotes_fn=lambda tickers: {t: quotes[t] for t in tickers if t in quotes},
                             bars_fn=lambda tickers, n: bars, today=TODAY)
@@ -180,18 +207,25 @@ def test_dry_run_plans_but_never_places_orders(db):
     summary = _run(tc, dry_run=True)
     assert tc.order_v3.calls == []
     assert "DRY RUN" in summary and "would BUY" in summary
-    assert {d["ticker"] for d in db.decisions} == {"TQQQ", "UPRO"}
+    assert {d["ticker"] for d in db.decisions} == {"TQQQ", "UPRO", "TMF", "UGL", "SGOV"}
     assert all(d["model"] == ap.MODEL_NAME and "dry_run" in d["risk_flags"] for d in db.decisions)
+
+
+def test_only_in_trend_funds_are_bought_and_idle_cash_goes_to_tbills(db):
+    tc = _FakeTradeClient(cash="1000.00")
+    _run(tc, dry_run=False)
+    bought = [o["symbol"] for o in tc.order_v3.calls if o["side"] == "BUY"]
+    assert set(bought) == {"TQQQ", "UPRO", "SGOV"}      # TLT/GLD trending down -> no TMF/UGL
+    assert bought[-1] == "SGOV"                           # cash parked last, after the real buys
 
 
 def test_live_run_sells_leftovers_before_buying_and_records_fills(db):
     tc = _FakeTradeClient(cash="500.00", market_value="200.00",
                           positions=[{"symbol": "AAPL", "quantity": "0.5", "cost_price": "300"}])
-    quotes = {"QQQ": _quote(130), "SPY": _quote(130), "TQQQ": _quote(50), "UPRO": _quote(80), "AAPL": _quote(400)}
-    summary = _run(tc, quotes=quotes, dry_run=False)
+    summary = _run(tc, dry_run=False)
     sides = [(o["symbol"], o["side"]) for o in tc.order_v3.calls]
     assert sides[0] == ("AAPL", "SELL")
-    assert {s for s in sides[1:]} <= {("TQQQ", "BUY"), ("UPRO", "BUY")} and len(sides) > 1
+    assert all(side == "BUY" for _, side in sides[1:]) and len(sides) > 1
     assert Decimal(tc.order_v3.calls[0]["quantity"]) == Decimal("0.5")   # whole leftover position
     assert any(f[0] == "AAPL" and f[1] == "SELL" and f[2] == Decimal("0.5") for f in db.fills)
     assert "DRY RUN" not in summary
@@ -199,7 +233,7 @@ def test_live_run_sells_leftovers_before_buying_and_records_fills(db):
 
 def test_stale_quotes_mean_market_closed_and_nothing_happens(db):
     tc = _FakeTradeClient(cash="1000.00")
-    stale = {t: _quote(100, age_seconds=3600) for t in ("QQQ", "SPY", "TQQQ", "UPRO")}
+    stale = {t: _quote(p, age_seconds=3600) for t, p in PRICES.items()}
     assert _run(tc, quotes=stale, dry_run=False) is None
     assert tc.order_v3.calls == [] and db.decisions == []
 
@@ -217,26 +251,24 @@ def test_risk_layer_still_resizes_strategy_orders(db):
     _run(tc, settings=tight, dry_run=False)
     buys = [d for d in db.decisions if d["action"] == "BUY"]
     assert buys and all(d["status"] == "resized" for d in buys)
-    asks = {"TQQQ": Decimal("50.01"), "UPRO": Decimal("80.01")}
     for o in tc.order_v3.calls:
-        assert Decimal(o["quantity"]) * asks[o["symbol"]] <= Decimal("20.05")
+        assert Decimal(o["quantity"]) * (Decimal(PRICES[o["symbol"]]) + Decimal("0.01")) <= Decimal("20.05")
 
 
-def test_downtrend_means_cash_and_exits_existing_holding(db):
-    falling = list(reversed([{"time": f"{(TODAY - dt.timedelta(days=230 - i)).isoformat()}T04:00:00.000+0000",
-                               "close": str(200 - i * 0.3)} for i in range(230)]))
+def test_downtrend_everywhere_means_cash_and_exits_existing_holding(db):
     tc = _FakeTradeClient(cash="300.00", market_value="200.00",
                           positions=[{"symbol": "TQQQ", "quantity": "4", "cost_price": "50"}])
-    quotes = {"QQQ": _quote(131), "SPY": _quote(131), "TQQQ": _quote(50), "UPRO": _quote(80)}
-    _run(tc, quotes=quotes, bars={"QQQ": falling, "SPY": falling}, dry_run=False)
-    assert [(o["symbol"], o["side"], o["quantity"]) for o in tc.order_v3.calls] == [("TQQQ", "SELL", "4")]
+    _run(tc, quotes=_quotes(QQQ=131, SPY=131), bars=_bars(up=()), dry_run=False)
+    calls = [(o["symbol"], o["side"], o["quantity"]) for o in tc.order_v3.calls]
+    assert calls[0] == ("TQQQ", "SELL", "4")
+    assert all(sym == "SGOV" for sym, side, _ in calls[1:] if side == "BUY")
 
 
-def test_missing_history_leaves_that_sleeve_untouched(db):
+def test_short_history_aborts_instead_of_trading_on_a_partial_picture(db):
     tc = _FakeTradeClient(cash="1000.00")
-    _run(tc, bars={"QQQ": _uptrend_bars(n=50), "SPY": _uptrend_bars()}, dry_run=False)
-    assert all(o["symbol"] != "TQQQ" for o in tc.order_v3.calls)
-    assert any(d["ticker"] == "TQQQ" and "data_problem" in d["risk_flags"] for d in db.decisions)
+    with pytest.raises(ap.AutopilotConfigError, match="not enough history"):
+        _run(tc, bars=_bars(QQQ=_uptrend_bars(n=50)), dry_run=False)
+    assert tc.order_v3.calls == []
 
 
 def test_no_index_bars_aborts_before_any_order_even_with_leftovers_to_sell(db):
@@ -244,10 +276,16 @@ def test_no_index_bars_aborts_before_any_order_even_with_leftovers_to_sell(db):
     # sell the leftover positions with nothing bought — it must stop.
     tc = _FakeTradeClient(cash="100.00", market_value="200.00",
                           positions=[{"symbol": "AAPL", "quantity": "0.5", "cost_price": "300"}])
-    quotes = {"QQQ": _quote(130), "SPY": _quote(130), "TQQQ": _quote(50), "UPRO": _quote(80), "AAPL": _quote(400)}
-    with pytest.raises(ap.AutopilotConfigError, match="no daily bars"):
-        _run(tc, quotes=quotes, bars={"QQQ": [], "SPY": _uptrend_bars()}, dry_run=False)
+    with pytest.raises(ap.AutopilotConfigError, match="no usable daily bars"):
+        _run(tc, bars=_bars(QQQ=[]), dry_run=False)
     assert tc.order_v3.calls == [] and db.decisions == []
+
+
+def test_aligned_fund_returns_uses_common_dates_plus_live_price():
+    a = [{"time": "2026-10-09T04:00:00.000+0000", "close": "10"}, {"time": "2026-10-12T04:00:00.000+0000", "close": "11"}]
+    b = [{"time": "2026-10-12T04:00:00.000+0000", "close": "20"}]          # missing 10-09
+    out = ap.aligned_fund_returns({"A": a, "B": b}, {"A": 12.1, "B": 22.0}, TODAY)
+    assert [round(x, 6) for x in out["A"]] == [0.1] and [round(x, 6) for x in out["B"]] == [0.1]
 
 
 def test_bars_fetch_retries_and_reports_non_200(monkeypatch, capsys):
@@ -286,7 +324,7 @@ class _FakeConn:
 
 def _startup(monkeypatch, tc, bars):
     sent = []
-    quotes = {"QQQ": _quote(130), "SPY": _quote(130), "TQQQ": _quote(50), "UPRO": _quote(80), "AAPL": _quote(400)}
+    quotes = _quotes()
     monkeypatch.setattr(ap, "get_connection", lambda: _FakeConn())
     monkeypatch.setattr(ap, "load_settings", lambda cur: _settings())
     monkeypatch.setattr(ap, "notify_telegram", lambda msg: sent.append(msg))
@@ -304,7 +342,7 @@ def test_startup_check_is_always_dry_and_never_counts_as_the_days_run(db, monkey
     monkeypatch.setenv("AUTOPILOT_DRY_RUN", "0")   # even in LIVE mode
     tc = _FakeTradeClient(cash="100.00", market_value="200.00",
                           positions=[{"symbol": "AAPL", "quantity": "0.5", "cost_price": "300"}])
-    sent = _startup(monkeypatch, tc, {"QQQ": _uptrend_bars(), "SPY": _uptrend_bars()})
+    sent = _startup(monkeypatch, tc, _bars())
     ap.startup_check("my", "acct-1", tc)
     assert tc.order_v3.calls == []
     assert db.decisions and all(d["model"] == ap.STARTUP_CHECK_MODEL for d in db.decisions)
@@ -315,7 +353,7 @@ def test_startup_check_failure_alerts_with_the_reason_and_does_not_raise(db, mon
     import data.bars as bars_mod
     monkeypatch.setitem(bars_mod.LAST_ERRORS, "QQQ", "HTTP 429: TOO_MANY_REQUESTS")
     tc = _FakeTradeClient(cash="300.00")
-    sent = _startup(monkeypatch, tc, {"QQQ": [], "SPY": _uptrend_bars()})
+    sent = _startup(monkeypatch, tc, _bars(QQQ=[]))
     ap.startup_check("my", "acct-1", tc)
     assert len(sent) == 1 and "FAILED" in sent[0] and "HTTP 429" in sent[0]
     assert tc.order_v3.calls == []

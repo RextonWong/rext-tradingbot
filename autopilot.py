@@ -1,16 +1,17 @@
 """Autopilot: once per trading day, near the US close, rebalance the account
-to what strategy/regime_vol.py says it should hold.
+to what strategy/trend_parity.py says it should hold.
 
-Replaced the Gemini-per-ticker 10-minute scan loop on 2026-10-13 (see the
-strategy module docstring for why). The loop now:
+Replaced the Gemini-per-ticker 10-minute scan loop on 2026-10-13; the
+strategy itself was upgraded on 2026-10-14 (see the strategy module
+docstring for why). The loop now:
 
   - wakes every LOOP_SECONDS, heartbeats, re-reads bot_settings;
   - inside the DECISION window (15:45-15:58 America/New_York, weekdays —
     DST-aware, unlike the old fixed Windows Scheduled Task times) and only
-    once per NY trading day: fetch equity + broker positions + index bars,
-    compute each sleeve's signal, plan orders, risk-check every order
+    once per NY trading day: fetch equity + broker positions + daily bars,
+    compute the target weights, plan orders, risk-check every order
     (risk/checks.py — no bypass), execute or, in dry-run, just log;
-  - logs every sleeve's decision (including HOLDs) to `decisions`, and
+  - logs every fund's decision (including HOLDs) to `decisions`, and
     sends one Telegram summary per day.
 
 DRY RUN IS THE DEFAULT. Real orders are placed only when the environment
@@ -70,18 +71,20 @@ from execution.trade_client import (
 )
 from notify import notify_telegram
 from risk.checks import AccountState, ProposedOrder, RiskLimits, RiskStatus, check_order
-from strategy.regime_vol import SLEEVES, OrderIntent, SleeveSignal, plan_orders, sleeve_signal
+from strategy.trend_parity import (
+    ASSETS, CASH_FUND, COV_WINDOW, DEFAULT_TARGET_VOL, AssetSignal, OrderIntent, daily_returns, describe,
+    plan_orders, target_weights,
+)
 
-MODEL_NAME = "rules:regime_vol_v1"   # decisions.model for every strategy decision
+MODEL_NAME = "rules:trend_parity_v1"   # decisions.model for every strategy decision (was rules:regime_vol_v1)
 STARTUP_CHECK_MODEL = MODEL_NAME + ":startup-check"  # never counts as the day's rebalance
 NY = ZoneInfo("America/New_York")
 DECISION_START = dt.time(15, 45)
 DECISION_END = dt.time(15, 58)       # orders must be in before the 16:00 close
 LOOP_SECONDS = 60
 STALE_QUOTE_MAX_AGE_SECONDS = 600    # older than this = market closed/holiday — don't trade
-BARS_COUNT = 260                     # SMA200 + vol window, with slack for holidays
+BARS_COUNT = 260                     # SMA200 + covariance window, with slack for holidays
 MIN_FRACTIONAL_ORDER_VALUE = Decimal("5")  # Webull's minimum $ value for a fractional order
-DEFAULT_TARGET_VOL = 0.25
 
 # Confirmed against the live Webull MY API 2026-07-05/06: account list rows
 # use "account_id"; balance has "total_market_value" + "total_cash_balance"
@@ -238,6 +241,20 @@ def closes_with_live_price(bars: list[dict], live_price: float, today: dt.date) 
     return [float(b["close"]) for b in reversed(done)] + [live_price]
 
 
+def aligned_fund_returns(fund_bars: dict[str, list[dict]], live: dict[str, float],
+                         today: dt.date) -> dict[str, list[float]]:
+    """Each fund's last COV_WINDOW daily returns over the SAME dates (the
+    covariance needs aligned rows): completed closes common to every fund,
+    plus today's live price as the latest close."""
+    series = {
+        f: {str(b.get("time", ""))[:10]: float(b["close"]) for b in bars
+            if b.get("close") not in (None, "") and str(b.get("time", ""))[:10] < today.isoformat()}
+        for f, bars in fund_bars.items()
+    }
+    common = sorted(set.intersection(*(set(v) for v in series.values())))[-COV_WINDOW:]
+    return {f: daily_returns([series[f][d] for d in common] + [live[f]]) for f in series}
+
+
 def split_order_quantity(qty: Decimal) -> list[tuple[Decimal, str]]:
     """Webull rules (confirmed live 2026-07-06): whole shares can go as a
     LIMIT order; sub-share quantities only as MARKET, max 4 decimals. A
@@ -327,51 +344,49 @@ def run_rebalance(env, account_id, trade_client, cur, settings: Settings, dry_ru
     broker = fetch_broker_positions(trade_client, account_id)
     drift = reconcile_positions(cur, env, broker)
 
-    signals_needed = [s.signal for s in SLEEVES]
-    tickers = sorted(set(signals_needed) | {s.asset for s in SLEEVES} | set(broker))
+    signals_needed = [a.signal for a in ASSETS]
+    funds = [a.fund for a in ASSETS]
+    tickers = sorted(set(signals_needed) | set(funds) | {CASH_FUND} | set(broker))
     quotes = quotes_fn(tickers)
     ages = [a for s in signals_needed if (a := quote_age_seconds(quotes.get(s, {}))) is not None]
     if not ages or min(ages) > STALE_QUOTE_MAX_AGE_SECONDS:
         print("[autopilot] index quotes are stale — market closed (holiday?); not trading")
         return None
+    missing_quotes = [t for t in tickers if t not in quotes]
+    if missing_quotes:
+        raise AutopilotConfigError(f"no quote for {', '.join(missing_quotes)} — not trading on missing data")
     prices = {t: extract_prices(q) for t, q in quotes.items()}
     holdings = {t: p["quantity"] * prices[t].mid for t, p in broker.items() if t in prices}
 
-    bars = bars_fn(signals_needed, BARS_COUNT)
-    missing = [sym for sym in signals_needed if not bars.get(sym)]
+    bars = bars_fn(signals_needed + funds, BARS_COUNT)
+    missing = [sym for sym in signals_needed + funds if not bars.get(sym)]
+    missing += [sym for sym in signals_needed if bars.get(sym) and has_implausible_gap(bars[sym])]
     if missing:
-        # Abort the whole day's run BEFORE any order: without the index
-        # history there is no signal, and selling the leftovers alone would
-        # turn the account into cash with nothing bought (what the first
-        # Render dry run on 2026-10-13 would have done). Raising makes the
-        # loop retry next minute inside the window, with one Telegram alert.
-        detail = "; ".join(f"{sym}: {BAR_ERRORS.get(sym, 'empty response')}" for sym in missing)
-        raise AutopilotConfigError(f"no daily bars from Webull ({detail}) — not trading on missing data")
-    signals: list[SleeveSignal] = []
-    lines = []
-    for sleeve in SLEEVES:
-        sb = bars.get(sleeve.signal) or []
-        sig = None
-        if sb and not has_implausible_gap(sb):
-            closes = closes_with_live_price(sb, float(prices[sleeve.signal].mid), today)
-            sig = sleeve_signal(sleeve, closes, holdings.get(sleeve.asset, Decimal(0)) > 0, settings.target_vol)
-        if sig is None:
-            reason = f"{sleeve.signal}: not enough clean history ({len(sb)} bars) — {sleeve.asset} left untouched"
-            insert_decision(cur, env=env, model=model, ticker=sleeve.asset, action="HOLD",
-                            proposed_size=Decimal(0), confidence=Decimal(1), reasoning=reason,
-                            risk_flags=["data_problem"], raw_response={"bars": len(sb)}, status="approved")
-            lines.append("⚠️ " + reason)
-            continue
-        signals.append(sig)
-        lines.append(f"{sleeve.signal}: {sig.reason}")
+        # Abort the whole day's run BEFORE any order: without the history
+        # there is no signal, and selling the leftovers alone would turn the
+        # account into cash with nothing bought (what the first Render dry
+        # run on 2026-10-13 would have done). Raising makes the loop retry
+        # next minute inside the window, with one Telegram alert.
+        detail = "; ".join(f"{sym}: {BAR_ERRORS.get(sym, 'empty or split-corrupted bars')}" for sym in missing)
+        raise AutopilotConfigError(f"no usable daily bars from Webull ({detail}) — not trading on missing data")
+    signal_closes = {s: closes_with_live_price(bars[s], float(prices[s].mid), today) for s in signals_needed}
+    fund_rets = aligned_fund_returns({f: bars[f] for f in funds}, {f: float(prices[f].mid) for f in funds}, today)
+    held = {f for f in funds if holdings.get(f, Decimal(0)) > 0}
+    try:
+        plan = target_weights(signal_closes, fund_rets, held, settings.target_vol)
+    except ValueError as exc:
+        raise AutopilotConfigError(f"{exc} — not trading on missing data") from exc
+    lines = [describe(sig) for sig in plan.signals]
+    lines.append(f"Invested {plan.invested:.0%} (predicted volatility {plan.portfolio_vol:.0%}), "
+                 f"{plan.cash_weight:.0%} parked in {CASH_FUND}")
 
-    intents = plan_orders(equity, holdings, signals)
+    intents = plan_orders(equity, holdings, plan)
     acted_on = {i.ticker for i in intents}
-    for sig in signals:
-        if sig.sleeve.asset not in acted_on:
-            insert_decision(cur, env=env, model=model, ticker=sig.sleeve.asset, action="HOLD",
+    for sig in plan.signals:
+        if sig.asset.fund not in acted_on:
+            insert_decision(cur, env=env, model=model, ticker=sig.asset.fund, action="HOLD",
                             proposed_size=Decimal(0), confidence=Decimal(1),
-                            reasoning=sig.reason + " — within rebalance threshold, no trade",
+                            reasoning=describe(sig) + " — within rebalance threshold, no trade",
                             risk_flags=["dry_run"] if dry_run else [], raw_response=_signal_json(sig),
                             status="approved")
 
@@ -394,7 +409,7 @@ def run_rebalance(env, account_id, trade_client, cur, settings: Settings, dry_ru
             total_exposure=sum(position_values.values(), Decimal(0)),
         )
         check = check_order(ProposedOrder(intent.ticker, intent.side, qty, p.mid), account, settings.limits)
-        sig = next((s for s in signals if s.sleeve.asset == intent.ticker), None)
+        sig = next((s for s in plan.signals if s.asset.fund == intent.ticker), None)
         decision_id = insert_decision(
             cur, env=env, model=model, ticker=intent.ticker, action=intent.side, proposed_size=qty,
             confidence=Decimal(1), reasoning=intent.reason, risk_flags=["dry_run"] if dry_run else [],
@@ -424,9 +439,9 @@ def run_rebalance(env, account_id, trade_client, cur, settings: Settings, dry_ru
     return "\n".join(body)
 
 
-def _signal_json(sig: SleeveSignal) -> dict:
-    return {"signal": sig.sleeve.signal, "close": sig.close, "sma200": sig.sma, "vol20": sig.vol,
-            "in_market": sig.in_market, "weight": sig.weight}
+def _signal_json(sig: AssetSignal) -> dict:
+    return {"signal": sig.asset.signal, "close": sig.close, "sma200": sig.sma, "in_trend": sig.in_trend,
+            "fund_vol20": sig.fund_vol, "weight": sig.weight}
 
 
 def _connect_webull(pid, env):
