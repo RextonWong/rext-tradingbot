@@ -23,7 +23,8 @@ services:
       - key: WEBULL_ENV
         value: my
       - key: AUTOPILOT_DRY_RUN
-        value: "1"             # "0" = place REAL orders. Change deliberately, in the Render env tab.
+        sync: false            # set in the Render env tab: "1" = dry run, "0" = REAL orders. Not
+                               # hardcoded here so a Blueprint sync on push can't flip it back.
       - key: AUTOPILOT_AUTO_CONFIRM_LIVE
         value: "1"             # owner's choice (2026-10-13): restarts/deploys don't wait for a click; Telegram is notified instead
       - key: WEBULL_APP_KEY
