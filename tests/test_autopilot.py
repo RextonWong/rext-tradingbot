@@ -319,3 +319,12 @@ def test_startup_check_failure_alerts_with_the_reason_and_does_not_raise(db, mon
     ap.startup_check("my", "acct-1", tc)
     assert len(sent) == 1 and "FAILED" in sent[0] and "HTTP 429" in sent[0]
     assert tc.order_v3.calls == []
+
+
+def test_bars_accept_the_wrapped_sdk3_response_shape(monkeypatch):
+    import data.bars as bars_mod
+    wrapped = {"result": [{"symbol": "QQQ", "result": [{"time": "2026-10-13T04:00:00.000+0000", "close": "743.57"}]}]}
+    fake = SimpleNamespace(market_data=SimpleNamespace(
+        get_history_bar=lambda *a, **k: SimpleNamespace(status_code=200, text="", json=lambda: wrapped)))
+    monkeypatch.setattr(bars_mod, "build_data_client", lambda: fake)
+    assert bars_mod.get_daily_bars(["QQQ"], 260)["QQQ"] == [{"time": "2026-10-13T04:00:00.000+0000", "close": "743.57"}]

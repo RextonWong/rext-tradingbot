@@ -1,10 +1,14 @@
-python-dotenv
-psycopg2-binary
-google-genai
-pydantic
-pytest
-webull-openapi-python-sdk
-streamlit
-altair
-requests
-tzdata
+# Pinned to the versions the bot is tested with. webull-openapi-python-sdk
+# especially: an unpinned Render build pulled 3.0.3 (2026-10-14), whose
+# bars response is wrapped differently, and the order code is only
+# verified against 2.0.12. Upgrade deliberately, after testing.
+altair==6.2.2
+google-genai==2.10.0
+psycopg2-binary==2.9.12
+pydantic==2.13.4
+pytest==9.1.1
+python-dotenv==1.2.2
+requests==2.34.2
+streamlit==1.58.0
+tzdata==2026.2
+webull-openapi-python-sdk==2.0.12

@@ -17,6 +17,16 @@ RETRY_BACKOFF_SECONDS = 3
 LAST_ERRORS: dict[str, str] = {}  # ticker -> last failure reason, so callers can surface it
 
 
+def _unwrap(body, ticker: str):
+    """SDK 2.0.12 returns a bare list of bars; 3.x wraps it as
+    {"result": [{"symbol": "QQQ", "result": [bars...]}]}. Accept both."""
+    if isinstance(body, dict) and isinstance(body.get("result"), list):
+        for entry in body["result"]:
+            if isinstance(entry, dict) and entry.get("symbol") == ticker and isinstance(entry.get("result"), list):
+                return entry["result"]
+    return body
+
+
 def _get_bars(tickers: list[str], timespan: str, count: int) -> dict[str, list[dict]]:
     """{ticker: [bar, ...]} newest first. Each ticker is retried a few times
     (Webull rate-limits bursts of calls); one that still fails maps to [] and
@@ -31,7 +41,7 @@ def _get_bars(tickers: list[str], timespan: str, count: int) -> dict[str, list[d
         for attempt in range(1, FETCH_ATTEMPTS + 1):
             try:
                 res = data_client.market_data.get_history_bar(ticker, Category.US_STOCK.name, timespan, count=str(count))
-                body = res.json() if res.status_code == 200 else None
+                body = _unwrap(res.json(), ticker) if res.status_code == 200 else None
                 if isinstance(body, list) and body:
                     bars[ticker] = body
                     LAST_ERRORS.pop(ticker, None)
