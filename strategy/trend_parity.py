@@ -17,7 +17,8 @@ Daily, near the close:
   3. Vol target: scale so the 60-day covariance-predicted volatility of the
      whole portfolio equals target_vol, total capped at MAX_INVESTED
      (cash account, no margin).
-  4. Rebalance a fund only on entry/exit or when >25% off target.
+  4. Rebalance a fund only on entry/exit or when >50% off target (fixed
+     per-order fees, see REBALANCE_THRESHOLD).
 
 Why this one: at a matched worst drawdown (-35%) it returned ~19.7%/yr vs
 ~15.7% for the old TQQQ/UPRO bot, and was about equally good in-sample
@@ -57,8 +58,15 @@ BAND = 0.02
 VOL_WINDOW = 20
 COV_WINDOW = 60
 MAX_INVESTED = 0.97            # leave a little cash for rounding/fees
-REBALANCE_THRESHOLD = 0.25
-MIN_ORDER_VALUE = Decimal("5")  # Webull's fractional-order minimum
+CASH_FUND_MIN_ORDER = Decimal("100")  # SGOV only pays once the parked amount covers its order fees
+# Webull MY charges a fixed ~US$0.24 "stamp duty" per order (plus a US$0.99
+# commission that is currently waived), seen on the first live fills on
+# 2026-10-14. On a ~US$280 account a 25% threshold meant ~75 orders/yr and
+# ~US$19/yr of fees (~7% of the account). 50% cut that to ~33 orders/yr
+# with equal-or-better returns in both halves of the backtest, and keeps
+# the strategy profitable even if the commission waiver ends.
+REBALANCE_THRESHOLD = 0.50
+MIN_ORDER_VALUE = Decimal("25")  # $0.24 fee = ~1% of a $25 order; smaller isn't worth placing
 MAX_PLAUSIBLE_DAILY_MOVE = 0.45  # bigger = a split in the bar data, not a real move
 DEFAULT_TARGET_VOL = 0.40
 FUND_HISTORY_DAYS = COV_WINDOW + 1
@@ -165,13 +173,17 @@ class OrderIntent:
     reason: str
 
 
-def needs_rebalance(target_value: Decimal, current_value: Decimal) -> bool:
-    if target_value < MIN_ORDER_VALUE:
+def needs_rebalance(target_value: Decimal, current_value: Decimal, min_order: Decimal = MIN_ORDER_VALUE) -> bool:
+    """Exit only when the target is zero (out of trend / not in the
+    strategy) — never because a small target dipped under min_order, which
+    made positions near the minimum churn in and out (2026-10-14 fee
+    analysis). Enter only when the buy is worth at least min_order."""
+    if target_value <= 0:
         return current_value > 0
     if current_value <= 0:
-        return True
+        return target_value >= min_order
     diff = abs(target_value - current_value)
-    return diff >= MIN_ORDER_VALUE and diff / current_value > Decimal(str(REBALANCE_THRESHOLD))
+    return diff >= min_order and diff / current_value > Decimal(str(REBALANCE_THRESHOLD))
 
 
 def plan_orders(equity: Decimal, holdings: dict[str, Decimal], plan: Plan) -> list[OrderIntent]:
@@ -190,9 +202,9 @@ def plan_orders(equity: Decimal, holdings: dict[str, Decimal], plan: Plan) -> li
     for ticker, w in targets.items():
         current = holdings.get(ticker, Decimal(0))
         target = (equity * Decimal(str(w))).quantize(Decimal("0.01"), rounding=ROUND_DOWN)
-        if not needs_rebalance(target, current):
+        if not needs_rebalance(target, current, CASH_FUND_MIN_ORDER if ticker == CASH_FUND else MIN_ORDER_VALUE):
             continue
-        if target < MIN_ORDER_VALUE:
+        if target <= 0:
             sells.append(OrderIntent(ticker, "SELL", current, True, reasons[ticker]))
         elif target > current:
             (cash_buy if ticker == CASH_FUND else buys).append(

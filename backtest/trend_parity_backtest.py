@@ -7,7 +7,12 @@ Data: Yahoo Finance daily dividend-adjusted closes, cached in backtest/data/
 L x underlying - fee - (L-1) x T-bill rate (^IRX) - a 1.7%/yr spread that
 calibrates the simulation to what the real funds actually delivered over
 their overlap (within ~0.5%/yr, slightly pessimistic). Idle cash earns the
-T-bill rate (it sits in SGOV live). 0.15% cost per side on every trade.
+T-bill rate (it sits in SGOV live). Costs: 0.05% spread/slippage per side
+plus Webull MY's fixed fee per order (FEE_PER_ORDER, ~US$0.24 stamp duty
+seen on real fills; the US$0.99 commission is currently waived, so try
+--fee 1.24 for the no-waiver case). A buy/sell bigger than one share is
+two Webull orders (whole-share LIMIT + fractional MARKET), so two fees.
+Fixed fees make results depend on account size: default start is US$279.
 Decision at the close, using that close — live decides at 15:45 NY.
 
 Run:  python -m backtest.trend_parity_backtest [--target-vol 0.40] [--start 2006-01-03] [--refresh]
@@ -25,7 +30,11 @@ from strategy.trend_parity import (
 )
 
 DATA_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "data")
-COST_PER_SIDE = Decimal("0.0015")
+COST_PER_SIDE = Decimal("0.0005")
+FEE_PER_ORDER = Decimal("0.25")
+# approximate real share prices (Oct 2026), only used to decide whether an
+# order is split into two Webull orders
+SHARE_PRICE = {"TQQQ": Decimal(74), "UPRO": Decimal(150), "TMF": Decimal(27), "UGL": Decimal(44), CASH_FUND: Decimal(100)}
 LEVERAGE = {"TQQQ": 3, "UPRO": 3, "TMF": 3, "UGL": 2}
 FUND_DRAG = 0.0095 + 0.017   # expense ratio + calibrated swap/borrow spread
 
@@ -68,8 +77,8 @@ def _fund_prices(days, under: dict, real: dict, lev: int, rf: dict) -> dict[dt.d
     return out
 
 
-def run_backtest(start: dt.date, target_vol: float = DEFAULT_TARGET_VOL, starting_equity: Decimal = Decimal("1000"),
-                 end: dt.date | None = None, refresh: bool = False):
+def run_backtest(start: dt.date, target_vol: float = DEFAULT_TARGET_VOL, starting_equity: Decimal = Decimal("279"),
+                 end: dt.date | None = None, refresh: bool = False, fee: Decimal = FEE_PER_ORDER):
     signals = {a.signal: load_closes(a.signal, refresh) for a in ASSETS}
     irx = load_closes("^IRX", refresh)
     days = sorted(set.intersection(*(set(c) for c in signals.values())))
@@ -97,18 +106,20 @@ def run_backtest(start: dt.date, target_vol: float = DEFAULT_TARGET_VOL, startin
             {f for f in holdings if f != CASH_FUND}, target_vol)
         for o in plan_orders(equity, holdings, plan):
             px = prices[o.ticker]
+            n_orders = 2 if o.notional > SHARE_PRICE[o.ticker] else 1
+            cost = fee * n_orders
             if o.side == "SELL":
                 value = holdings[o.ticker] if o.sell_all else min(o.notional, holdings[o.ticker])
                 units[o.ticker] -= value / px if not o.sell_all else units[o.ticker]
-                cash += value * (1 - COST_PER_SIDE)
+                cash += value * (1 - COST_PER_SIDE) - cost
             else:
-                value = min(o.notional, cash / (1 + COST_PER_SIDE))
+                value = min(o.notional, (cash - cost) / (1 + COST_PER_SIDE))
                 if value <= 0:
                     continue
                 units[o.ticker] += value / px
-                cash -= value * (1 + COST_PER_SIDE)
+                cash -= value * (1 + COST_PER_SIDE) + cost
             holdings = {f: units[f] * prices[f] for f in units if units[f] > 0}
-            trades += 1
+            trades += n_orders
         curve.append((d, float(cash + sum(units[f] * prices[f] for f in units))))
     return curve, trades
 
@@ -130,21 +141,24 @@ def stats(curve, trades):
         yearly[y] = year_end[y] / prev - 1
         prev = year_end[y]
     return {"cagr": cagr, "max_drawdown": max_dd, "sharpe": m / sd * math.sqrt(252) if sd else 0.0,
-            "trades_per_year": trades / years, "yearly": yearly}
+            "orders_per_year": trades / years, "yearly": yearly}
 
 
 def main():
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--target-vol", type=float, default=DEFAULT_TARGET_VOL)
     p.add_argument("--start", default="2006-01-03")
+    p.add_argument("--equity", type=Decimal, default=Decimal("279"), help="starting account size, US$")
+    p.add_argument("--fee", type=Decimal, default=FEE_PER_ORDER, help="fixed fee per Webull order, US$")
     p.add_argument("--refresh", action="store_true", help="re-download price history")
     args = p.parse_args()
     for i, start in enumerate([args.start, "2016-01-04", "2023-01-03"]):
-        st = stats(*run_backtest(dt.date.fromisoformat(start), args.target_vol, refresh=args.refresh and i == 0))
+        st = stats(*run_backtest(dt.date.fromisoformat(start), args.target_vol, args.equity,
+                                 refresh=args.refresh and i == 0, fee=args.fee))
         losing = sum(1 for r in st["yearly"].values() if r < 0)
         print(f"from {start}: CAGR {st['cagr']:6.1%}  max drawdown {st['max_drawdown']:6.1%}  Sharpe {st['sharpe']:.2f}  "
-              f"trades/yr {st['trades_per_year']:3.0f}  losing years {losing}/{len(st['yearly'])}")
-    yearly = stats(*run_backtest(dt.date.fromisoformat(args.start), args.target_vol))["yearly"]
+              f"orders/yr {st['orders_per_year']:3.0f}  losing years {losing}/{len(st['yearly'])}")
+    yearly = stats(*run_backtest(dt.date.fromisoformat(args.start), args.target_vol, args.equity, fee=args.fee))["yearly"]
     print("by year: " + ", ".join(f"{y} {r:+.0%}" for y, r in yearly.items()))
 
 

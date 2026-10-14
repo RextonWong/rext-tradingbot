@@ -54,26 +54,43 @@ not committed; `backtest/trend_parity_backtest.py` reproduces the winner.
   scaled so the 60-day-covariance-predicted portfolio vol = target_vol,
   total capped at 97% (cash account, no margin). Idle cash → SGOV
   (T-bills; worth ~+1%/yr vs 0%).
-- Rebalance a ticker only on entry/exit or >25% relative drift (≥$5).
-  Anything else held is sold. Missing/short/split-corrupted history for ANY
-  asset aborts the whole day before any order (retry next minute).
+- Rebalance a ticker only on entry (target ≥ $25) / exit (target 0 = out of
+  trend) or >50% relative drift with a ≥$25 difference. A small target never
+  forces an exit (that churned around the minimum). SGOV parking only when
+  ≥ $100. Anything else held is sold. Missing/short/split-corrupted history
+  for ANY asset aborts the whole day before any order (retry next minute).
 - Decided once per NY trading day, 15:45–15:58 America/New_York.
 - Results at matched -35% max DD (2006–now): v2 ~19.7%/yr (IS 20.6 / OOS
   19.3) vs v1 15.7%/yr (IS 11.8 / OOS 19.7) — v2's edge is consistency,
   v1 leaned on the 2016–26 tech bull. Diversification across stocks, long
   bonds and gold is what pays: dropping either TMF or UGL lowered Sharpe.
-- Owner's risk level 0.40 (set 2026-10-14, "more aggressive"): ~21%/yr,
-  -39% max DD, 4/21 losing years (2015 -20%, 2018 -27%, 2022 -24%);
-  2026 YTD -3% at the switch. Above ~0.40 the 97% cap binds: returns
-  flatten while DD keeps growing (0.50 → -43%).
+- Owner's risk level 0.40 (set 2026-10-14, "more aggressive"). Above
+  ~0.40 the 97% cap binds: returns flatten while DD keeps growing.
 - Rejected: adding small caps (TNA) / emerging markets (EDC) — worse;
   top-k momentum rotation — decent, less consistent; RSI(2) dip-buying
   overlay — +2-3%/yr but no gain at matched drawdown; hedgefundie 55/45
   UPRO/TMF — -74% DD; portfolio-level vol targeting of TQQQ/UPRO alone —
   worse than v1. Sensitivity: SMA 150/200/250 and band 0–4% all Sharpe
   0.71–0.83 (200/2% is not a lucky peak).
-- Expect ~45 trades/year (incl. SGOV parking), months where bonds/gold sit
-  out entirely, and losing years.
+- **Fixed per-order fees decide the tuning at this account size.** First
+  live fills (2026-10-14, all 10 orders filled, sale proceeds usable for
+  same-day buys) showed Webull MY charges US$0.24 "US_STAMP_DUTY" per
+  order (+US$0.01 SEC on sells) and lists a US$0.99 commission that is
+  currently WAIVED (`actual_commission: 0`). Each buy/sell > 1 share is two
+  orders (whole LIMIT + fractional MARKET) = two fees. At the original 25%
+  threshold that was ~75 orders/yr ≈ US$19/yr ≈ 7% of a US$280 account,
+  and with the waiver gone (US$1.24/order) the strategy LOST money. A 50%
+  threshold + US$25 minimum: ~33 orders/yr; backtest (US$279 start, fee
+  US$0.25, risk 0.40) 26.0%/yr 2006–now, 21.0% 2016–now, -40% max DD;
+  still 20.9% / 12.5% at US$1.24. The 2006–2015 half (29.6%) drove most of
+  the jump over 25% — expect ~+1%/yr, not +6%. 75% had -51% DD. Watch the
+  `commission` block in fills: if `actual_commission` becomes 0.99, revisit
+  (fewer, larger trades; maybe drop UGL/TMF until the account is bigger).
+- Backtest defaults now model this: `--equity 279 --fee 0.25`.
+- 2026 YTD at the switch: -12% in this configuration. Losing years in
+  backtest: 2015 -19%, 2018 -19%, 2022 -21%.
+- Expect ~30 orders/year, months where bonds/gold sit out entirely, and
+  losing years.
 
 **Removed** (git history has them): the Gemini decision engine
 (`engine/decision_engine.py`, `engine/schema.py`), the weekly research

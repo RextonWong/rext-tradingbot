@@ -83,9 +83,15 @@ def test_nothing_in_trend_means_all_cash():
 def test_needs_rebalance_threshold_and_minimum():
     assert needs_rebalance(Decimal("0"), Decimal("50")) is True        # exit
     assert needs_rebalance(Decimal("50"), Decimal("0")) is True        # entry
-    assert needs_rebalance(Decimal("4"), Decimal("0")) is False        # below the $5 minimum
-    assert needs_rebalance(Decimal("110"), Decimal("100")) is False    # 10% drift: leave it
-    assert needs_rebalance(Decimal("130"), Decimal("100")) is True     # 30% drift: rebalance
+    assert needs_rebalance(Decimal("20"), Decimal("0")) is False       # below the $25 minimum: not worth a fee
+    assert needs_rebalance(Decimal("130"), Decimal("100")) is False    # 30% drift: leave it
+    assert needs_rebalance(Decimal("160"), Decimal("100")) is True     # 60% drift: rebalance
+
+
+def test_small_target_never_forces_an_exit():
+    # a held position whose target shrank under the minimum is kept, not
+    # sold: selling it caused churn around the minimum (fee analysis)
+    assert needs_rebalance(Decimal("10"), Decimal("30")) is False
 
 
 def _plan(weights, cash):
@@ -102,9 +108,9 @@ def test_plan_orders_sells_first_then_buys_then_parks_cash():
 
 def test_plan_orders_exits_and_trims():
     holdings = {"TQQQ": Decimal("300"), "UPRO": Decimal("500"), CASH_FUND: Decimal("200")}
-    orders = {o.ticker: o for o in plan_orders(Decimal("1000"), holdings, _plan({"UPRO": 0.3}, 0.67))}
+    orders = {o.ticker: o for o in plan_orders(Decimal("1000"), holdings, _plan({"UPRO": 0.2}, 0.77))}
     assert orders["TQQQ"].side == "SELL" and orders["TQQQ"].sell_all is True
-    assert orders["UPRO"].side == "SELL" and orders["UPRO"].notional == Decimal("200.00")
+    assert orders["UPRO"].side == "SELL" and orders["UPRO"].notional == Decimal("300.00")
     assert orders[CASH_FUND].side == "BUY"
 
 

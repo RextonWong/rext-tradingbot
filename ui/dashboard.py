@@ -248,8 +248,8 @@ if not controls_error:
             tv_input = st.slider(
                 "Risk level (target volatility)", min_value=0.10, max_value=0.60,
                 value=float(settings["target_vol"]), step=0.05,
-                help="Backtest 2006-2026: ~18%/yr with a -33% worst drop at 0.25, ~21%/yr / -39% at 0.40, "
-                     "~22%/yr / -43% at 0.50. Above ~0.40 the account is nearly fully invested, so returns "
+                help="Backtest 2006-2026 (US$279, real Webull fees): worst drop ~-33% at 0.25, ~-40% at 0.40, "
+                     "~-43% at 0.50. Above ~0.40 the account is nearly fully invested, so returns "
                      "flatten while drops keep growing.",
             )
             floor_input = st.number_input(
