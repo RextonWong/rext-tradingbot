@@ -5,25 +5,41 @@ Response shape confirmed live 2026-07-07: a list of dicts, newest first, with
 keys symbol/time/open/high/low/close/volume (strings). Timespan must be "D"
 (the API rejects "D1" with UNSUPPORTED_TIMESPAN listing the valid values).
 """
+import time
+
 from webull.data.common.category import Category
 
 from data.webull_client import build_data_client
 
 
+FETCH_ATTEMPTS = 3
+RETRY_BACKOFF_SECONDS = 3
+
+
 def _get_bars(tickers: list[str], timespan: str, count: int) -> dict[str, list[dict]]:
-    """{ticker: [bar, ...]} newest first. A ticker whose fetch fails maps to
-    [] — the caller degrades to less context rather than skipping the ticker.
+    """{ticker: [bar, ...]} newest first. Each ticker is retried a few times
+    (Webull rate-limits bursts of calls); one that still fails maps to [] and
+    the reason is printed — the caller decides whether that's fatal.
+    2026-10-13: the first Render dry run got 0 bars for QQQ/SPY with nothing
+    in the log, because a non-200 response used to be swallowed silently.
     """
     data_client = build_data_client()
     bars: dict[str, list[dict]] = {}
     for ticker in tickers:
-        try:
-            res = data_client.market_data.get_history_bar(ticker, Category.US_STOCK.name, timespan, count=str(count))
-            body = res.json() if res.status_code == 200 else []
-            bars[ticker] = body if isinstance(body, list) else []
-        except Exception as exc:  # noqa: BLE001 — per-ticker degradation, never fatal
-            print(f"[bars] {ticker}: {timespan} history fetch failed ({exc}); continuing without")
-            bars[ticker] = []
+        bars[ticker] = []
+        for attempt in range(1, FETCH_ATTEMPTS + 1):
+            try:
+                res = data_client.market_data.get_history_bar(ticker, Category.US_STOCK.name, timespan, count=str(count))
+                body = res.json() if res.status_code == 200 else None
+                if isinstance(body, list) and body:
+                    bars[ticker] = body
+                    break
+                problem = f"HTTP {res.status_code}: {str(res.text)[:200]}"
+            except Exception as exc:  # noqa: BLE001 — retried, then reported to the caller as []
+                problem = f"{type(exc).__name__}: {exc}"
+            print(f"[bars] {ticker}: {timespan} history fetch attempt {attempt}/{FETCH_ATTEMPTS} failed ({problem})")
+            if attempt < FETCH_ATTEMPTS:
+                time.sleep(RETRY_BACKOFF_SECONDS * attempt)
     return bars
 
 

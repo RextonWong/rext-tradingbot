@@ -336,6 +336,14 @@ def run_rebalance(env, account_id, trade_client, cur, settings: Settings, dry_ru
     holdings = {t: p["quantity"] * prices[t].mid for t, p in broker.items() if t in prices}
 
     bars = bars_fn(signals_needed, BARS_COUNT)
+    missing = [sym for sym in signals_needed if not bars.get(sym)]
+    if missing:
+        # Abort the whole day's run BEFORE any order: without the index
+        # history there is no signal, and selling the leftovers alone would
+        # turn the account into cash with nothing bought (what the first
+        # Render dry run on 2026-10-13 would have done). Raising makes the
+        # loop retry next minute inside the window, with one Telegram alert.
+        raise AutopilotConfigError(f"no daily bars from Webull for {', '.join(missing)} — not trading on missing data")
     signals: list[SleeveSignal] = []
     lines = []
     for sleeve in SLEEVES:

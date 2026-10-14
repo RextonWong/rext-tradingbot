@@ -237,3 +237,32 @@ def test_missing_history_leaves_that_sleeve_untouched(db):
     _run(tc, bars={"QQQ": _uptrend_bars(n=50), "SPY": _uptrend_bars()}, dry_run=False)
     assert all(o["symbol"] != "TQQQ" for o in tc.order_v3.calls)
     assert any(d["ticker"] == "TQQQ" and "data_problem" in d["risk_flags"] for d in db.decisions)
+
+
+def test_no_index_bars_aborts_before_any_order_even_with_leftovers_to_sell(db):
+    # 2026-10-13 Render dry run: 0 bars for QQQ/SPY. It must not go on to
+    # sell the leftover positions with nothing bought — it must stop.
+    tc = _FakeTradeClient(cash="100.00", market_value="200.00",
+                          positions=[{"symbol": "AAPL", "quantity": "0.5", "cost_price": "300"}])
+    quotes = {"QQQ": _quote(130), "SPY": _quote(130), "TQQQ": _quote(50), "UPRO": _quote(80), "AAPL": _quote(400)}
+    with pytest.raises(ap.AutopilotConfigError, match="no daily bars"):
+        _run(tc, quotes=quotes, bars={"QQQ": [], "SPY": _uptrend_bars()}, dry_run=False)
+    assert tc.order_v3.calls == [] and db.decisions == []
+
+
+def test_bars_fetch_retries_and_reports_non_200(monkeypatch, capsys):
+    import data.bars as bars_mod
+    calls = []
+
+    def get_history_bar(ticker, category, timespan, count):
+        calls.append(ticker)
+        if len(calls) < 3:
+            return SimpleNamespace(status_code=429, text="TOO_MANY_REQUESTS", json=lambda: {})
+        return SimpleNamespace(status_code=200, text="", json=lambda: [{"close": "1"}])
+
+    fake = SimpleNamespace(market_data=SimpleNamespace(get_history_bar=get_history_bar))
+    monkeypatch.setattr(bars_mod, "build_data_client", lambda: fake)
+    monkeypatch.setattr(bars_mod.time, "sleep", lambda s: None)
+    assert bars_mod.get_daily_bars(["QQQ"], 260) == {"QQQ": [{"close": "1"}]}
+    assert len(calls) == 3
+    assert "HTTP 429" in capsys.readouterr().out
