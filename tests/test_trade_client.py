@@ -2,6 +2,7 @@ from decimal import Decimal
 from types import SimpleNamespace
 
 import pytest
+from webull.trade.trade_client import OrderOperationV3
 
 from execution.trade_client import (
     InvalidEnvError,
@@ -59,6 +60,29 @@ def test_place_order_raises_on_rejection():
     trade_client = _FakeTradeClient(order_status_code=400)
     with pytest.raises(OrderRejectedError):
         place_order("acct-1", "AAPL", "BUY", Decimal("10"), Decimal("150"), trade_client=trade_client)
+
+
+def test_webull_sdk_serializes_order_without_network():
+    requests = []
+
+    def get_response(request):
+        requests.append(request)
+        return SimpleNamespace(status_code=200, json=lambda: {"status": "ACCEPTED"})
+
+    sdk = SimpleNamespace(order_v3=OrderOperationV3(SimpleNamespace(get_response=get_response)))
+    result = place_order("test-account", "AAPL", "BUY", Decimal("10"), Decimal("150.25"), trade_client=sdk)
+
+    request, = requests
+    assert request.get_url() == "/trading/orders/place"
+    assert request.get_version() == "v3"
+    assert request.get_method() == "POST"
+    body = request.get_body_params()
+    assert body["account_id"] == "test-account"
+    order, = body["new_orders"]
+    assert order["client_order_id"] == result.client_order_id
+    assert order["symbol"] == "AAPL"
+    assert order["quantity"] == "10"
+    assert order["limit_price"] == "150.25"
 
 
 def test_place_order_works_in_live_env_without_per_order_confirmation(monkeypatch):

@@ -102,7 +102,7 @@ rebalance summary itself (deterministic, no LLM). Gemini is only used by
 the dashboard's optional read-only chat (`engine/chat.py`).
 
 ## Stack
-- Python 3.12 (Docker image `python:3.12-slim`)
+- Python 3.14 (Docker image `python:3.14.10-slim`)
 - PostgreSQL on **Supabase** (session pooler, port 5432) — decisions,
   trades, positions cache, settings, heartbeat, Webull token
 - **Render**: Background Worker `rext-autopilot` (~$7/mo) + free Web
@@ -192,10 +192,8 @@ the dashboard's optional read-only chat (`engine/chat.py`).
   order within a rebalance so sells free room for the buys after them.
 
 ## Conventions
-- `requirements.txt` is pinned. `webull-openapi-python-sdk` stays at
-  2.0.12 (the version the order/fill code is verified against) — an
-  unpinned Render build pulled 3.0.3, whose response shapes differ.
-  Upgrade deliberately, re-verify, then bump the pin.
+- `requirements.txt` pins `webull-openapi-python-sdk` to 3.1.1. Verify
+  the order, fill, and market-data behavior before changing the pin.
 - All monetary values as Decimal, never float (strategy weights/vol are
   float analytics; converted to Decimal for dollar targets).
 - All timestamps UTC in storage; trading-day logic uses America/New_York.
